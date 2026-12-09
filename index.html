@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>STAR STUDIO CAR — Agendamentos e Vistoria</title>
+    <meta
+      name="description"
+      content="Gestão de agendamentos, orçamentos, vistoria veicular, clientes e financeiro para a STAR STUDIO CAR."
+    />
+    <meta name="theme-color" content="#111418" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Star Studio" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <meta property="og:title" content="STAR STUDIO CAR — Agendamentos e Vistoria" />
+    <meta
+      property="og:description"
+      content="Gestão de agendamentos, orçamentos, vistoria veicular, clientes e financeiro para a STAR STUDIO CAR."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var mode = window.localStorage.getItem('star_studio_car_theme_v1');
+          var isDark =
+            mode === 'dark' ||
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#0B0E13');
+          }
+          var rawSettings = window.localStorage.getItem('star_studio_car_settings_v1');
+          if (rawSettings) {
+            var parsed = JSON.parse(rawSettings);
+            var savedIcon = parsed && parsed.appIconDataUrl;
+            if (typeof savedIcon === 'string' && savedIcon.indexOf('data:image/png;base64,') === 0) {
+              var oldLinks = document.head.querySelectorAll(
+                'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+              );
+              for (var i = 0; i < oldLinks.length; i++) {
+                oldLinks[i].parentNode && oldLinks[i].parentNode.removeChild(oldLinks[i]);
+              }
+              var apple = document.createElement('link');
+              apple.rel = 'apple-touch-icon';
+              apple.sizes = '180x180';
+              apple.href = savedIcon;
+              document.head.appendChild(apple);
+
+              var icon = document.createElement('link');
+              icon.rel = 'icon';
+              icon.type = 'image/png';
+              icon.sizes = '192x192';
+              icon.href = savedIcon;
+              document.head.appendChild(icon);
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F5F6F8] text-[#111418] antialiased selection:bg-[#B45309]/15 selection:text-[#111418]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

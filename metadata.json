@@ -1,0 +1,6 @@
+{
+  "name": "STAR STUDIO CAR",
+  "description": "Gestão de agendamentos, vistoria veicular, tabela de preços e confirmação via WhatsApp para a STAR STUDIO CAR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

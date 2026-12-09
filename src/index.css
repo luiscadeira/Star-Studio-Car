@@ -1,0 +1,322 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-canvas: #F5F6F8;
+  --color-surface: #FFFFFF;
+  --color-ink: #111418;
+  --color-ink-muted: #525B67;
+  --color-ink-subtle: #6E7785;
+  --color-hairline: #E3E6EC;
+  --color-bronze: #9A5B13;
+  --color-bronze-hover: #7E490D;
+  --color-bronze-soft: #FBF4EB;
+  --color-whatsapp: #0E7A46;
+  --color-whatsapp-bg: #E7F3EC;
+  --color-whatsapp-paper: #EFEAE2;
+  --color-whatsapp-bubble: #D9FDD3;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  html.dark {
+    color-scheme: dark;
+    background-color: #0B0E13;
+    color: #F1F3F6;
+  }
+
+  html.dark body {
+    background-color: #0B0E13;
+    color: #F1F3F6;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  label[for] {
+    cursor: pointer;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #9A5B13;
+    outline-offset: 2px;
+  }
+
+  html.dark *:focus-visible {
+    outline-color: #E0A458;
+  }
+}
+
+/* Cohesive automotive-studio dark mode token mapping (preserves .keep-light-surface paper previews) */
+html.dark .bg-\[\#F5F6F8\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #0B0E13;
+}
+html.dark .bg-white:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #13171F;
+}
+html.dark .bg-white\/95:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: rgba(19, 23, 31, 0.94);
+}
+html.dark .bg-\[\#FAFBFD\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #181D27;
+}
+html.dark .bg-\[\#F7F8FA\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #1A202C;
+}
+html.dark .bg-\[\#F3F5F8\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F2F4F7\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #1F2633;
+}
+html.dark .bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #0E1117;
+}
+html.dark .bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) .bg-white {
+  background-color: #232B39;
+}
+html.dark .bg-\[\#FBF4EB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FBF7F0\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #241C12;
+}
+html.dark .bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #10281D;
+}
+html.dark .bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #36191C;
+}
+
+/* Hover & focus background adjustments */
+html.dark .hover\:bg-white:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #1E2532;
+}
+html.dark .hover\:bg-\[\#FAFBFD\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #181E29;
+}
+html.dark .hover\:bg-\[\#F7F8FA\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#F5F6F8\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#F3F5F8\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #1F2633;
+}
+html.dark .hover\:bg-\[\#FBF4EB\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#F6E8D5\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #2B2115;
+}
+html.dark .hover\:bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #143225;
+}
+html.dark .hover\:bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #3D1C20;
+}
+html.dark .focus\:bg-white:not(.keep-light-surface):not(.keep-light-surface *):focus {
+  background-color: #11161F;
+}
+
+/* Primary action buttons & active step/check indicators */
+html.dark button.bg-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #F1F3F6;
+  color: #0E1117;
+}
+html.dark button.bg-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #FFFFFF;
+}
+html.dark span.bg-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #E0A458;
+  border-color: #E0A458;
+  color: #0E1117;
+}
+
+/* Typography ink tokens */
+html.dark .text-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#1F252C\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#2A3038\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #F1F3F6;
+}
+html.dark .text-\[\#3B424D\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #D2D8E1;
+}
+html.dark .text-\[\#525B67\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #A2ACB9;
+}
+html.dark .text-\[\#6E7785\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #8590A0;
+}
+html.dark .text-\[\#9AA3AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #6B7688;
+}
+html.dark .text-\[\#CBD2DC\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #3B4556;
+}
+html.dark .placeholder\:text-\[\#8A94A3\]:not(.keep-light-surface):not(.keep-light-surface *)::placeholder {
+  color: #646F80;
+}
+html.dark .text-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #E5A95E;
+}
+html.dark .text-\[\#7E490D\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #F2C585;
+}
+html.dark .text-\[\#0E7A46\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #34D399;
+}
+html.dark .text-\[\#1E40AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #60A5FA;
+}
+html.dark .text-\[\#B91C1C\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #F87171;
+}
+html.dark .hover\:text-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  color: #FFFFFF;
+}
+html.dark .hover\:text-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  color: #F2C585;
+}
+html.dark .hover\:text-\[\#B91C1C\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  color: #FCA5A5;
+}
+
+/* Borders & hairline dividers */
+html.dark .border-\[\#E3E6EC\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#DCE0E6\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #242B37;
+}
+html.dark .border-\[\#ECEFF3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #1E2531;
+}
+html.dark .border-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#C6CCD5\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #2E3747;
+}
+html.dark .border-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #D99B4E;
+}
+html.dark .border-\[\#E9D4BA\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#E9C99E\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #5C401E;
+}
+html.dark .border-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #E0A458;
+}
+html.dark .hover\:border-\[\#BFC6D1\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:border-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  border-color: #414D61;
+}
+html.dark .hover\:border-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .focus\:border-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *):focus {
+  border-color: #E0A458;
+}
+html.dark .hover\:border-\[\#FCA5A5\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  border-color: #7F1D1D;
+}
+html.dark .divide-\[\#ECEFF3\]:not(.keep-light-surface):not(.keep-light-surface *) > :not(:last-child),
+html.dark .divide-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) > :not(:last-child) {
+  border-color: #1E2531;
+}
+html.dark .divide-\[\#E3E6EC\]:not(.keep-light-surface):not(.keep-light-surface *) > :not(:last-child) {
+  border-color: #242B37;
+}
+
+/* Native form option & checkbox contrast */
+html.dark select option {
+  background-color: #13171F;
+  color: #F1F3F6;
+}
+html.dark input[type="checkbox"]:not(.keep-light-surface *) {
+  accent-color: #E0A458;
+}
+html.dark input[type="checkbox"].accent-\[\#0E7A46\]:not(.keep-light-surface *) {
+  accent-color: #34D399;
+}
+html.dark ::selection {
+  background-color: rgba(224, 164, 88, 0.28);
+  color: #FFFFFF;
+}
+
+/* Interactive vehicle SVG blueprint in dark mode (outside white-paper voucher) */
+html.dark :not(.keep-light-surface) > .inspection-diagram-svg [fill="#FFFFFF"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [fill="#FFFFFF"] {
+  fill: #1F2633;
+}
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [fill="#F8F9FB"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [fill="#F4F6F9"] {
+  fill: #232B3A;
+}
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [fill="#E9EEF5"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [fill="#E5E8EE"] {
+  fill: #151B26;
+}
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [stroke="#9AA3AF"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [stroke="#CBD2DC"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) [stroke="#7A8699"] {
+  stroke: #566378;
+}
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) text[fill="#6E7785"],
+html.dark .inspection-diagram-svg:not(.keep-light-surface *) text[fill="#475467"] {
+  fill: #9AA6B8;
+}
+
+/* Keep Finance progress bar bright in dark mode */
+html.dark .finance-bar-dark {
+  background-color: #E0A458;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  html.dark,
+  body,
+  html.dark body {
+    background: #ffffff !important;
+    color: #111418 !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}
