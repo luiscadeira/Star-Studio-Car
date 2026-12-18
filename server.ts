@@ -7,6 +7,7 @@ import { StarStudioDatabase, type ExportArtifactKey } from './server/starDatabas
 import { StarStudioModules } from './server/starDatabaseModules.ts';
 import { StarStudioAuth, type AuthUserProfile, type UserPermissions } from './server/starAuth.ts';
 import { StarClientPortal, type ClientPortalUser } from './server/starClientPortal.ts';
+import { StarCms } from './server/starCms.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -527,6 +528,8 @@ function buildManifestPayload(req: Request): Record<string, unknown> {
         },
       ];
 
+  const shortcutIconSrc = icon192Inline || `/pwa-192x192.png?v=${ver}`;
+
   return {
     id: '/',
     name: currentMeta.studioName || DEFAULT_META.studioName,
@@ -541,6 +544,36 @@ function buildManifestPayload(req: Request): Record<string, unknown> {
     start_url: '/',
     scope: '/',
     icons,
+    shortcuts: [
+      {
+        name: 'Área do Cliente',
+        short_name: 'Cliente',
+        description: 'Acompanhar veículos, ordens de serviço e agendamentos',
+        url: '/?area=cliente',
+        icons: [{ src: shortcutIconSrc, sizes: '192x192', type: 'image/png' }],
+      },
+      {
+        name: 'Painel ADM',
+        short_name: 'Painel ADM',
+        description: 'Acessar gerenciamento completo do estúdio',
+        url: '/?adm=1',
+        icons: [{ src: shortcutIconSrc, sizes: '192x192', type: 'image/png' }],
+      },
+      {
+        name: 'Agenda do Dia',
+        short_name: 'Agenda',
+        description: 'Consultar agendamentos e horários no painel',
+        url: '/?adm=1&view=agendamentos',
+        icons: [{ src: shortcutIconSrc, sizes: '192x192', type: 'image/png' }],
+      },
+      {
+        name: 'Novo Orçamento',
+        short_name: 'Orçamento',
+        description: 'Abrir editor de orçamentos e vistorias',
+        url: '/?adm=1&view=editor',
+        icons: [{ src: shortcutIconSrc, sizes: '192x192', type: 'image/png' }],
+      },
+    ],
   };
 }
 
@@ -599,6 +632,16 @@ async function startServer(): Promise<void> {
     starClientPortal.init();
   } catch (err) {
     console.error('Aviso ao inicializar Área do Cliente:', err instanceof Error ? err.message : err);
+  }
+  const starCms = new StarCms(
+    () => starDb.getConnection(),
+    () => starModules,
+    path.resolve(ROOT_DIR, 'data', 'cms-media')
+  );
+  try {
+    starCms.init();
+  } catch (err) {
+    console.error('Aviso ao inicializar CMS do site:', err instanceof Error ? err.message : err);
   }
 
   type AuthedRequest = Request & { authUser?: AuthUserProfile };
@@ -1286,6 +1329,83 @@ async function startServer(): Promise<void> {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Não foi possível atualizar os dados.',
+        });
+      }
+    }
+  );
+
+  // ========================= PUBLIC INSTITUTIONAL WEBSITE (PUBLISHED SNAPSHOT ONLY) =========================
+  const cmsLeadRateMap = new Map<string, { count: number; resetAt: number }>();
+
+  app.get('/api/public/cms/site', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      res.json(starCms.getPublicSitePayload());
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar conteúdo do site.',
+      });
+    }
+  });
+
+  app.get('/api/public/cms/availability', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const dateParam = typeof req.query.date === 'string' ? req.query.date : undefined;
+      res.json(starCms.getPublicAgendaAvailability(dateParam));
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao consultar disponibilidade da agenda.',
+      });
+    }
+  });
+
+  app.get('/api/public/cms-media/:filename', (req: Request, res: Response) => {
+    const filename = String(req.params.filename ?? '');
+    const file = starCms.getMediaFile(filename);
+    if (!file) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(file.buf);
+  });
+
+  app.post(
+    '/api/public/cms/solicitacoes',
+    verifySameOriginMutation,
+    express.json({ limit: '24kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const entry = cmsLeadRateMap.get(clientIp);
+      if (entry && entry.resetAt > now) {
+        if (entry.count >= 25) {
+          res.status(429).json({
+            ok: false,
+            error: 'Muitas solicitações enviadas em sequência. Aguarde alguns minutos.',
+          });
+          return;
+        }
+        entry.count += 1;
+      } else {
+        cmsLeadRateMap.set(clientIp, { count: 1, resetAt: now + 15 * 60 * 1000 });
+      }
+      try {
+        const result = starCms.submitPublicSolicitacao((req.body ?? {}) as Record<string, unknown>);
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível enviar sua solicitação.',
         });
       }
     }
@@ -3375,6 +3495,483 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       const settings = starClientPortal.updatePortalSettings((req.body ?? {}) as Record<string, unknown>);
       res.json({ ok: true, settings });
+    }
+  );
+
+  // ========================= CMS GERENCIADOR DO SITE (/api/db/cms/*) =========================
+  const cmsReadPerm = requirePerm((p) => p.configuracoes || p.servicos || p.clientes);
+  const cmsWritePerm = requirePerm((p) => (p.configuracoes || p.servicos) && p.criarEditar);
+
+  app.get('/api/db/cms/overview', requireAppHeader, cmsReadPerm, (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...starCms.getAdminOverview() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar gerenciador do site.',
+      });
+    }
+  });
+
+  app.put(
+    '/api/db/cms/settings',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '1mb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.json({ ok: true, ...starCms.updateSettings((req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao salvar configurações do site.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/cms/media',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '8mb' }),
+    (req: Request, res: Response) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starCms.saveUploadedMedia(body.dataUrl);
+        res.status(201).json({ ok: true, ...out });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao enviar imagem.',
+        });
+      }
+    }
+  );
+
+  // Menus
+  app.post(
+    '/api/db/cms/menus',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({ ok: true, ...starCms.saveMenu((req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao criar menu.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/menus/reorder',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        const ids = Array.isArray((req.body as Record<string, unknown>)?.ids)
+          ? ((req.body as Record<string, unknown>).ids as unknown[]).map((n) => Number(n))
+          : [];
+        res.json({ ok: true, ...starCms.reorderMenus(ids) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao ordenar menus.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/menus/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Menu inválido.' }); return; }
+      try {
+        res.json({ ok: true, ...starCms.saveMenu((req.body ?? {}) as Record<string, unknown>, id) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar menu.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/menus/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Menu inválido.' }); return; }
+    res.json({ ok: true, ...starCms.deleteMenu(id) });
+  });
+
+  // Pages & Sections
+  app.post(
+    '/api/db/cms/pages',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '256kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({ ok: true, ...starCms.savePage((req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao criar página.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/pages/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '256kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Página inválida.' }); return; }
+      try {
+        res.json({ ok: true, ...starCms.savePage((req.body ?? {}) as Record<string, unknown>, id) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar página.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/pages/:id/sections',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '256kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Página inválida.' }); return; }
+      try {
+        const secs = Array.isArray((req.body as Record<string, unknown>)?.sections)
+          ? ((req.body as Record<string, unknown>).sections as unknown[])
+          : [];
+        res.json({ ok: true, ...starCms.updatePageSections(id, secs) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao salvar seções.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/cms/pages/:id/duplicate',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Página inválida.' }); return; }
+      try {
+        res.status(201).json({ ok: true, ...starCms.duplicatePage(id) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao duplicar página.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/pages/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Página inválida.' }); return; }
+    try {
+      res.json({ ok: true, ...starCms.deletePage(id) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao excluir página.' });
+    }
+  });
+
+  // Banners
+  app.post(
+    '/api/db/cms/banners',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({ ok: true, ...starCms.saveBanner((req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao criar banner.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/banners/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Banner inválido.' }); return; }
+      try {
+        res.json({ ok: true, ...starCms.saveBanner((req.body ?? {}) as Record<string, unknown>, id) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar banner.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/banners/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Banner inválido.' }); return; }
+    res.json({ ok: true, ...starCms.deleteBanner(id) });
+  });
+
+  // Services integrated with SQL `servicos`
+  app.post(
+    '/api/db/cms/services',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({ ok: true, ...starCms.saveServiceForCms((req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao cadastrar serviço.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/services/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Serviço inválido.' }); return; }
+      try {
+        res.json({ ok: true, ...starCms.saveServiceForCms((req.body ?? {}) as Record<string, unknown>, id) });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar serviço.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/services/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Serviço inválido.' }); return; }
+    const mode = req.query.mode === 'delete' ? 'delete' : 'archive';
+    try {
+      res.json({ ok: true, ...starCms.archiveOrDeleteService(id, mode) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao arquivar serviço.' });
+    }
+  });
+
+  // Gallery Categories & Items
+  app.post(
+    '/api/db/cms/gallery-categories',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({
+          ok: true,
+          ...starCms.saveGalleryCategory((req.body ?? {}) as Record<string, unknown>),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao criar categoria.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/gallery-categories/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Categoria inválida.' }); return; }
+      try {
+        res.json({
+          ok: true,
+          ...starCms.saveGalleryCategory((req.body ?? {}) as Record<string, unknown>, id),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar categoria.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/gallery-categories/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Categoria inválida.' }); return; }
+    res.json({ ok: true, ...starCms.deleteGalleryCategory(id) });
+  });
+
+  app.post(
+    '/api/db/cms/gallery',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({
+          ok: true,
+          ...starCms.saveGalleryItem((req.body ?? {}) as Record<string, unknown>),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao salvar foto.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/gallery/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Item de galeria inválido.' }); return; }
+      try {
+        res.json({
+          ok: true,
+          ...starCms.saveGalleryItem((req.body ?? {}) as Record<string, unknown>, id),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar foto.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/gallery/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Item de galeria inválido.' }); return; }
+    res.json({ ok: true, ...starCms.deleteGalleryItem(id) });
+  });
+
+  // Testimonials
+  app.post(
+    '/api/db/cms/testimonials',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        res.status(201).json({
+          ok: true,
+          ...starCms.saveTestimonial((req.body ?? {}) as Record<string, unknown>),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao criar depoimento.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/cms/testimonials/:id',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Depoimento inválido.' }); return; }
+      try {
+        res.json({
+          ok: true,
+          ...starCms.saveTestimonial((req.body ?? {}) as Record<string, unknown>, id),
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Erro ao atualizar depoimento.' });
+      }
+    }
+  );
+
+  app.delete('/api/db/cms/testimonials/:id', verifySameOriginMutation, cmsWritePerm, (req: Request, res: Response) => {
+    const id = parsePosInt(req.params.id);
+    if (!id) { res.status(400).json({ ok: false, error: 'Depoimento inválido.' }); return; }
+    res.json({ ok: true, ...starCms.deleteTestimonial(id) });
+  });
+
+  // Solicitations (public quotes/schedules -> ADM)
+  app.get('/api/db/cms/solicitacoes', requireAppHeader, cmsReadPerm, (req: Request, res: Response) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'todas';
+    res.json({ ok: true, solicitacoes: starCms.listSolicitacoes(status) });
+  });
+
+  app.patch(
+    '/api/db/cms/solicitacoes/:id/status',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Solicitação inválida.' }); return; }
+      const rawStatus = String((req.body as Record<string, unknown>)?.status ?? 'em_analise');
+      res.json({ ok: true, ...starCms.updateSolicitacaoStatus(id, rawStatus) });
+    }
+  );
+
+  app.post(
+    '/api/db/cms/solicitacoes/:id/convert',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Solicitação inválida.' }); return; }
+      const rawAction = String((req.body as Record<string, unknown>)?.action ?? 'cliente');
+      const action =
+        rawAction === 'orcamento' || rawAction === 'agendamento' ? rawAction : 'cliente';
+      try {
+        const out = starCms.convertSolicitacao(id, action, (input) => starDb.createClient(input));
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao converter solicitação.',
+        });
+      }
+    }
+  );
+
+  // Publication lifecycle
+  app.post(
+    '/api/db/cms/publish',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const actor = (req as AuthedRequest).authUser;
+      const notas = String((req.body as Record<string, unknown>)?.notas ?? '');
+      try {
+        res.json(starCms.publishSite(actor?.nome ?? 'Administrador', notas));
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao publicar site.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/cms/unpublish',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    (_req: Request, res: Response) => {
+      res.json(starCms.unpublishSite());
+    }
+  );
+
+  app.post(
+    '/api/db/cms/publications/:id/restore',
+    verifySameOriginMutation,
+    cmsWritePerm,
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Versão inválida.' }); return; }
+      const actor = (req as AuthedRequest).authUser;
+      try {
+        res.json(starCms.restorePublication(id, actor?.nome ?? 'Administrador'));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao restaurar versão.',
+        });
+      }
     }
   );
 

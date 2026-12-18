@@ -171,6 +171,7 @@ export type ActiveView =
   | 'relatorios'
   | 'relatorio-mei'
   | 'area-cliente'
+  | 'site-cms'
   | 'configuracoes'
   | 'usuarios';
 

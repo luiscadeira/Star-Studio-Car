@@ -2723,12 +2723,21 @@ export class StarClientPortal {
     const bairro = cleanStr(input.bairro, 45);
     const cidade = cleanStr(input.cidade, 45);
     const estado = cleanStr(input.estado, 2).toUpperCase();
-    const novaSenha = typeof input.novaSenha === 'string' ? input.novaSenha : '';
+    const novaSenha = typeof input.novaSenha === 'string' ? input.novaSenha.trim() : '';
+    const confirmarSenha = typeof input.confirmarSenha === 'string' ? input.confirmarSenha.trim() : '';
 
     if (nome.length < 3) throw new Error('Informe o nome completo.');
     if (!isValidEmail(email)) throw new Error('Informe um e-mail válido.');
     if (cepDigits.length !== 8) throw new Error('Informe um CEP válido com 8 dígitos.');
     if (!rua || !cidade || estado.length < 2) throw new Error('Preencha o endereço completo.');
+    if (novaSenha) {
+      if (novaSenha.length < 6 || novaSenha.length > 128) {
+        throw new Error('A nova senha deve ter entre 6 e 128 caracteres.');
+      }
+      if (typeof input.confirmarSenha === 'string' && novaSenha !== confirmarSenha) {
+        throw new Error('A confirmação da nova senha não confere.');
+      }
+    }
 
     db.exec('BEGIN IMMEDIATE;');
     try {
@@ -2748,9 +2757,6 @@ export class StarClientPortal {
         if (dupEmail) throw new Error('Este e-mail já está em uso por outra conta no portal.');
 
         if (novaSenha) {
-          if (novaSenha.length < 6 || novaSenha.length > 128) {
-            throw new Error('A nova senha deve ter entre 6 e 128 caracteres.');
-          }
           const senhaHash = bcrypt.hashSync(novaSenha, 10);
           db.prepare('UPDATE usuarios_clientes SET email = ?, senha_hash = ?, atualizado_em = ? WHERE idUsuarioCliente = ?').run(
             email,
@@ -2764,6 +2770,38 @@ export class StarClientPortal {
         }
 
         this.logAccessEvent(db, portal.idUsuarioCliente, 'auto_atualizacao', 'LINK', 'Dados atualizados via link seguro');
+      } else if (novaSenha) {
+        const dupEmail = db.prepare('SELECT 1 FROM usuarios_clientes WHERE email = ?').get(email);
+        if (dupEmail) throw new Error('Este e-mail já está em uso por outra conta no portal.');
+        const senhaHash = bcrypt.hashSync(novaSenha, 10);
+        const now = nowSql();
+        const ins = db.prepare(`
+          INSERT INTO usuarios_clientes (clientes_id, email, senha_hash, status, criado_em, atualizado_em)
+          VALUES (?, ?, ?, 'ativo', ?, ?)
+        `).run(clientesId, email, senhaHash, now, now);
+        this.logAccessEvent(db, Number(ins.lastInsertRowid), 'auto_atualizacao', 'LINK', 'Acesso criado e dados atualizados via link seguro');
+      }
+
+      if (Array.isArray(input.vehicles)) {
+        for (const v of input.vehicles) {
+          if (!v || typeof v !== 'object') continue;
+          const vObj = v as Record<string, unknown>;
+          const idCarros = Number(vObj.idCarros);
+          if (!Number.isSafeInteger(idCarros) || idCarros <= 0) continue;
+          const montadora = cleanStr(vObj.montadora, 45);
+          const carro = cleanStr(vObj.carro, 70);
+          const cor = cleanStr(vObj.cor, 30);
+          const anoFabricacao = cleanStr(vObj.anoFabricacao, 10);
+          const anoModelo = cleanStr(vObj.anoModelo, 10);
+          const placa = cleanStr(vObj.placa, 15).toUpperCase();
+          if (carro) {
+            db.prepare(`
+              UPDATE carros
+              SET montadora = ?, carro = ?, cor = ?, anoFabricacao = ?, anoModelo = ?, placa = ?, nome_cliente = ?
+              WHERE idCarros = ? AND idClientes = ?
+            `).run(montadora, carro, cor, anoFabricacao, anoModelo, placa, nome, idCarros, clientesId);
+          }
+        }
       }
 
       db.prepare('UPDATE carros SET nome_cliente = ? WHERE idClientes = ?').run(nome, clientesId);

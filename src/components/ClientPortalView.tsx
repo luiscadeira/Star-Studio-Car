@@ -238,7 +238,7 @@ export function ClientPortalView({
   const [updateTokenParam, setUpdateTokenParam] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const tok = new URLSearchParams(window.location.search).get('update_token')?.trim().toLowerCase();
-    return tok && /^[a-f0-9]{64}$/.test(tok) ? tok : null;
+    return tok || null;
   });
   const [updateTokenLoading, setUpdateTokenLoading] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -267,6 +267,7 @@ export function ClientPortalView({
     vehicles: ClientVehicleRecord[];
   } | null>(null);
   const [updateTokenError, setUpdateTokenError] = useState('');
+  const [updateTokenSubmitError, setUpdateTokenSubmitError] = useState('');
   const [updateTokenForm, setUpdateTokenForm] = useState({
     nomeCliente: '',
     telefone: '',
@@ -281,40 +282,67 @@ export function ClientPortalView({
     novaSenha: '',
     confirmarSenha: '',
   });
+  const [updateTokenVehicles, setUpdateTokenVehicles] = useState<
+    Array<{
+      idCarros: number;
+      montadora: string;
+      carro: string;
+      cor: string;
+      anoFabricacao: string;
+      anoModelo: string;
+      placa: string;
+    }>
+  >([]);
   const [updateTokenSubmitting, setUpdateTokenSubmitting] = useState(false);
   const [updateTokenSuccess, setUpdateTokenSuccess] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const tok = params.get('update_token');
-    if (tok && /^[a-f0-9]{64}$/.test(tok.trim())) {
-      setUpdateTokenParam(tok.trim());
-      setUpdateTokenLoading(true);
-      fetchClientDataByUpdateToken(tok.trim())
-        .then((res) => {
-          setUpdateTokenData(res);
-          setUpdateTokenForm({
-            nomeCliente: res.cliente.nomeCliente,
-            telefone: res.cliente.celular || res.cliente.telefone,
-            email: res.cliente.email,
-            cep: res.cliente.cep,
-            rua: res.cliente.rua,
-            numero: res.cliente.numero,
-            complemento: res.cliente.complemento,
-            bairro: res.cliente.bairro,
-            cidade: res.cliente.cidade,
-            estado: res.cliente.estado,
-            novaSenha: '',
-            confirmarSenha: '',
-          });
-        })
-        .catch((err) => {
-          setUpdateTokenError(err instanceof Error ? err.message : 'Link inválido ou expirado.');
-        })
-        .finally(() => {
-          setUpdateTokenLoading(false);
-        });
+    const rawTok = params.get('update_token');
+    if (!rawTok || !rawTok.trim()) return;
+    const tok = rawTok.trim().toLowerCase();
+    setUpdateTokenParam(tok);
+    if (!/^[a-f0-9]{64}$/.test(tok)) {
+      setUpdateTokenLoading(false);
+      setUpdateTokenError('Link de atualização inválido.');
+      return;
     }
+    setUpdateTokenLoading(true);
+    fetchClientDataByUpdateToken(tok)
+      .then((res) => {
+        setUpdateTokenData(res);
+        setUpdateTokenForm({
+          nomeCliente: res.cliente.nomeCliente,
+          telefone: res.cliente.celular || res.cliente.telefone,
+          email: res.cliente.email,
+          cep: res.cliente.cep,
+          rua: res.cliente.rua,
+          numero: res.cliente.numero,
+          complemento: res.cliente.complemento,
+          bairro: res.cliente.bairro,
+          cidade: res.cliente.cidade,
+          estado: res.cliente.estado,
+          novaSenha: '',
+          confirmarSenha: '',
+        });
+        setUpdateTokenVehicles(
+          (res.vehicles || []).map((v) => ({
+            idCarros: v.idCarros,
+            montadora: v.montadora || '',
+            carro: v.carro || '',
+            cor: v.cor || '',
+            anoFabricacao: v.anoFabricacao || '',
+            anoModelo: v.anoModelo || '',
+            placa: v.placa || '',
+          }))
+        );
+      })
+      .catch((err) => {
+        setUpdateTokenError(err instanceof Error ? err.message : 'Link inválido ou expirado.');
+      })
+      .finally(() => {
+        setUpdateTokenLoading(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -1139,19 +1167,42 @@ export function ClientPortalView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                setUpdateTokenSubmitError('');
+                const nova = updateTokenForm.novaSenha.trim();
+                const conf = updateTokenForm.confirmarSenha.trim();
+                if (nova) {
+                  if (nova.length < 6) {
+                    setUpdateTokenSubmitError('A nova senha deve ter pelo menos 6 caracteres.');
+                    return;
+                  }
+                  if (nova !== conf) {
+                    setUpdateTokenSubmitError('A confirmação da nova senha não confere.');
+                    return;
+                  }
+                }
                 setUpdateTokenSubmitting(true);
                 try {
-                  await submitClientUpdateViaToken(updateTokenParam, updateTokenForm);
+                  await submitClientUpdateViaToken(updateTokenParam, {
+                    ...updateTokenForm,
+                    vehicles: updateTokenVehicles,
+                  });
                   setUpdateTokenSuccess(true);
                   showToast('Dados atualizados com sucesso!');
                 } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'Erro ao atualizar dados.', true);
+                  const msg = err instanceof Error ? err.message : 'Erro ao atualizar dados.';
+                  setUpdateTokenSubmitError(msg);
+                  showToast(msg, true);
                 } finally {
                   setUpdateTokenSubmitting(false);
                 }
               }}
               className="space-y-4 text-xs"
             >
+              {updateTokenSubmitError && (
+                <div className="rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-xs font-medium text-[#B42318]">
+                  {updateTokenSubmitError}
+                </div>
+              )}
               <div className="space-y-1">
                 <label className="block font-semibold text-[#111418]">Nome completo *</label>
                 <input
@@ -1283,6 +1334,92 @@ export function ClientPortalView({
                 </div>
               </div>
 
+              {updateTokenVehicles.length > 0 && (
+                <>
+                  <div className="my-2 border-t border-[#ECEFF3]" />
+                  <p className="font-semibold text-[#111418]">Dados do veículo</p>
+                  <div className="space-y-3">
+                    {updateTokenVehicles.map((veh, idx) => (
+                      <div key={veh.idCarros} className="rounded-xl border border-[#E3E6EC] bg-[#FAFBFD] p-3 space-y-2.5">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-semibold text-[#525B67]">Marca</label>
+                            <input
+                              type="text"
+                              value={veh.montadora}
+                              onChange={(e) =>
+                                setUpdateTokenVehicles((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, montadora: e.target.value } : item))
+                                )
+                              }
+                              className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-semibold text-[#525B67]">Modelo / Veículo</label>
+                            <input
+                              type="text"
+                              value={veh.carro}
+                              onChange={(e) =>
+                                setUpdateTokenVehicles((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, carro: e.target.value } : item))
+                                )
+                              }
+                              className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-semibold text-[#525B67]">Cor</label>
+                            <input
+                              type="text"
+                              value={veh.cor}
+                              onChange={(e) =>
+                                setUpdateTokenVehicles((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, cor: e.target.value } : item))
+                                )
+                              }
+                              className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-semibold text-[#525B67]">Ano</label>
+                            <input
+                              type="text"
+                              value={veh.anoModelo || veh.anoFabricacao}
+                              onChange={(e) =>
+                                setUpdateTokenVehicles((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, anoModelo: e.target.value, anoFabricacao: e.target.value } : item
+                                  )
+                                )
+                              }
+                              className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-semibold text-[#525B67]">Placa</label>
+                            <input
+                              type="text"
+                              value={veh.placa}
+                              onChange={(e) =>
+                                setUpdateTokenVehicles((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, placa: e.target.value.toUpperCase() } : item
+                                  )
+                                )
+                              }
+                              className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-xs uppercase"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
               <div className="my-2 border-t border-[#ECEFF3]" />
               <p className="font-semibold text-[#111418]">Definir nova senha (opcional)</p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1321,6 +1458,16 @@ export function ClientPortalView({
             </form>
           ) : null}
         </div>
+        {toast && (
+          <div
+            className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-medium text-white shadow-lg ${
+              toast.isError ? 'bg-[#B91C1C]' : 'bg-[#111418]'
+            }`}
+          >
+            {!toast.isError && <Check className="h-3.5 w-3.5 text-[#4ADE80]" />}
+            <span>{toast.message}</span>
+          </div>
+        )}
       </div>
     );
   }

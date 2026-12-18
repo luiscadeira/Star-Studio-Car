@@ -47,6 +47,36 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Área do Cliente',
+              short_name: 'Cliente',
+              description: 'Acompanhar veículos, ordens de serviço e agendamentos',
+              url: '/?area=cliente',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Painel ADM',
+              short_name: 'Painel ADM',
+              description: 'Acessar gerenciamento completo do estúdio',
+              url: '/?adm=1',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Agenda do Dia',
+              short_name: 'Agenda',
+              description: 'Consultar agendamentos e horários no painel',
+              url: '/?adm=1&view=agendamentos',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Novo Orçamento',
+              short_name: 'Orçamento',
+              description: 'Abrir editor de orçamentos e vistorias',
+              url: '/?adm=1&view=editor',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],

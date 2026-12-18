@@ -10,6 +10,7 @@ interface LoginViewProps {
   onToggleDarkMode: () => void;
   onAuthenticated: (user: AuthUserProfile) => void;
   onOpenClientArea?: () => void;
+  onOpenPublicSite?: () => void;
 }
 
 export function LoginView({
@@ -19,6 +20,7 @@ export function LoginView({
   onToggleDarkMode,
   onAuthenticated,
   onOpenClientArea,
+  onOpenPublicSite,
 }: LoginViewProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -154,15 +156,26 @@ export function LoginView({
             </button>
           </form>
 
-          {onOpenClientArea && (
-            <div className="border-t border-[#ECEFF3] bg-white px-6 py-3">
-              <button
-                type="button"
-                onClick={onOpenClientArea}
-                className="flex h-9 w-full items-center justify-center rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-xs font-semibold text-[#111418] transition-colors hover:border-[#9A5B13] hover:bg-[#FEF6EB]"
-              >
-                Sou cliente · Acessar Área do Cliente
-              </button>
+          {(onOpenClientArea || onOpenPublicSite) && (
+            <div className="space-y-2 border-t border-[#ECEFF3] bg-white px-6 py-3">
+              {onOpenClientArea && (
+                <button
+                  type="button"
+                  onClick={onOpenClientArea}
+                  className="flex h-9 w-full items-center justify-center rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-xs font-semibold text-[#111418] transition-colors hover:border-[#9A5B13] hover:bg-[#FEF6EB]"
+                >
+                  Sou cliente · Acessar Área do Cliente
+                </button>
+              )}
+              {onOpenPublicSite && (
+                <button
+                  type="button"
+                  onClick={onOpenPublicSite}
+                  className="flex h-8 w-full items-center justify-center rounded-lg border border-[#ECEFF3] bg-white px-3 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#FAFBFD] hover:text-[#111418]"
+                >
+                  Visitar Site Público
+                </button>
+              )}
             </div>
           )}
 

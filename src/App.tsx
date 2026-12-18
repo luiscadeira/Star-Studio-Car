@@ -64,6 +64,8 @@ import { UsersView } from './components/UsersView';
 import { ReportsHubView } from './components/ReportsHubView';
 import { ClientPortalView } from './components/ClientPortalView';
 import { AdminClientAreaView } from './components/AdminClientAreaView';
+import { AdminSiteCmsView } from './components/AdminSiteCmsView';
+import { SitePublicView } from './components/SitePublicView';
 import { ServiceOrderVoucher } from './components/ServiceOrderVoucher';
 import { ImportMessageModal } from './components/ImportMessageModal';
 import { PublicQuoteView } from './components/PublicQuoteView';
@@ -76,6 +78,7 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  Globe,
   Home,
   KeyRound,
   ListChecks,
@@ -165,6 +168,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   relatorios: 'Relatórios',
   'relatorio-mei': 'Relatório MEI',
   'area-cliente': 'Área do Cliente',
+  'site-cms': 'Gerenciador do Site',
   configuracoes: 'Configurações',
   usuarios: 'Usuários',
 };
@@ -225,6 +229,8 @@ function canAccessView(user: AuthUserProfile | null, view: ActiveView): boolean 
       return p.lancamentos && p.verFinanceiro;
     case 'area-cliente':
       return p.clientes || p.usuarios;
+    case 'site-cms':
+      return p.configuracoes || p.servicos;
     case 'configuracoes':
       return p.configuracoes;
     case 'usuarios':
@@ -387,11 +393,23 @@ export default function App() {
     setThemeMode(isDark ? 'light' : 'dark');
   }, [isDark]);
 
+  const requestedUrlView = useMemo<ActiveView | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('view')?.trim() as ActiveView | undefined;
+    if (raw && raw in VIEW_TITLES) return raw;
+    return null;
+  }, []);
+
   const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
   const [clientPortalMode, setClientPortalMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const sp = new URLSearchParams(window.location.search);
     return sp.get('area')?.toLowerCase() === 'cliente' || Boolean(sp.get('update_token'));
+  });
+  const [adminLoginMode, setAdminLoginMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const sp = new URLSearchParams(window.location.search);
+    return sp.get('adm') === '1' || sp.get('login') === '1' || Boolean(sp.get('view'));
   });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [loginStudioName, setLoginStudioName] = useState<string>(
@@ -1259,6 +1277,7 @@ export default function App() {
     },
     { id: 'relatorios', label: 'Relatórios', icon: FileText },
     { id: 'area-cliente', label: 'Área do Cliente', icon: UserCheck },
+    { id: 'site-cms', label: 'Gerenciador do Site', icon: Globe },
     { id: 'configuracoes', label: 'Configurações', icon: Settings },
     { id: 'usuarios', label: 'Usuários', icon: Shield },
   ];
@@ -1281,17 +1300,16 @@ export default function App() {
     return /^[a-f0-9]{32}$/.test(raw) ? raw : '';
   }, []);
 
+  const hasUpdateToken = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(new URLSearchParams(window.location.search).get('update_token')?.trim());
+  }, []);
+
   if (publicQuoteToken) {
     return <PublicQuoteView token={publicQuoteToken} />;
   }
 
-  const updateToken = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    const raw = new URLSearchParams(window.location.search).get('update_token')?.trim().toLowerCase() ?? '';
-    return /^[a-f0-9]{64}$/.test(raw) ? raw : '';
-  }, []);
-
-  if (updateToken) {
+  if (hasUpdateToken) {
     return (
       <ClientPortalView
         studioNameFallback={settings.studioName || loginStudioName}
@@ -1335,6 +1353,21 @@ export default function App() {
   }
 
   if (!authUser) {
+    if (!adminLoginMode) {
+      const pathSlug =
+        typeof window !== 'undefined'
+          ? window.location.pathname.replace(/^\/+|\/+$/g, '')
+          : '';
+      return (
+        <SitePublicView
+          initialSlug={pathSlug}
+          studioLogoFallback={settings.logoDataUrl || settings.appIconDataUrl}
+          onOpenClientArea={() => setClientPortalMode(true)}
+          onOpenAdminLogin={() => setAdminLoginMode(true)}
+        />
+      );
+    }
+
     return (
       <>
         <LoginView
@@ -1343,9 +1376,14 @@ export default function App() {
           isDark={isDark}
           onToggleDarkMode={handleToggleDarkMode}
           onOpenClientArea={() => setClientPortalMode(true)}
+          onOpenPublicSite={() => setAdminLoginMode(false)}
           onAuthenticated={(user) => {
             setAuthUser(user);
-            setActiveView(getDefaultViewForUser(user));
+            const targetView =
+              requestedUrlView && canAccessView(user, requestedUrlView)
+                ? requestedUrlView
+                : getDefaultViewForUser(user);
+            setActiveView(targetView);
             showToast(`Bem-vindo, ${user.nome}`);
           }}
         />
@@ -1845,6 +1883,16 @@ export default function App() {
                 onNotify={showToast}
                 onDataChanged={refreshDbCounts}
                 onCopyText={copyText}
+              />
+            )}
+
+            {activeView === 'site-cms' && canAccessView(authUser, 'site-cms') && (
+              <AdminSiteCmsView
+                canCreateEdit={canCreateEdit}
+                studioLogoFallback={settings.logoDataUrl || settings.appIconDataUrl}
+                onNotify={showToast}
+                onDataChanged={refreshDbCounts}
+                onNavigateView={(v) => handleSelectNav(v)}
               />
             )}
 
