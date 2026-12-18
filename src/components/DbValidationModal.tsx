@@ -99,11 +99,29 @@ export function DbValidationModal({
             <button
               type="button"
               disabled={downloading !== null}
-              onClick={() => handleDownload('migration')}
+              onClick={() => handleDownload('desktop-sync-sql')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0E7A46] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0B6338] disabled:opacity-50"
+            >
+              <Database className="h-3.5 w-3.5" />
+              {downloading === 'desktop-sync-sql' ? 'Gerando...' : 'Sincronizar Desktop (.sql ao vivo)'}
+            </button>
+            <button
+              type="button"
+              disabled={downloading !== null}
+              onClick={() => handleDownload('live-sqlite')}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#111418] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-50"
             >
+              <Download className="h-3.5 w-3.5" />
+              {downloading === 'live-sqlite' ? 'Gerando...' : 'Banco SQLite (.sqlite)'}
+            </button>
+            <button
+              type="button"
+              disabled={downloading !== null}
+              onClick={() => handleDownload('migration')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] hover:bg-[#F5F6F8] disabled:opacity-50"
+            >
               <FileCode2 className="h-3.5 w-3.5" />
-              {downloading === 'migration' ? 'Gerando...' : 'Baixar script SQL (migração)'}
+              {downloading === 'migration' ? 'Gerando...' : 'Script migração'}
             </button>
             <button
               type="button"
@@ -114,7 +132,7 @@ export function DbValidationModal({
               <Database className="h-3.5 w-3.5 text-[#9A5B13]" />
               {downloading === 'updated-sql'
                 ? 'Baixando...'
-                : `Baixar dump atualizado (${(report.updatedSqlBytes / (1024 * 1024)).toFixed(2)} MB)`}
+                : `Dump inicial (${(report.updatedSqlBytes / (1024 * 1024)).toFixed(2)} MB)`}
             </button>
             <button
               type="button"

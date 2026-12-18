@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Monitor,
   MoreVertical,
   Share,
   Smartphone,
@@ -23,7 +24,7 @@ interface PWAInstallButtonProps {
   onCopyLink?: (url: string) => void;
 }
 
-type GuideTab = 'android' | 'ios';
+type GuideTab = 'desktop' | 'android' | 'ios';
 
 function getAppInstallUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -58,7 +59,11 @@ export function PWAInstallButton({
     studioName.trim().length > 12 ? 'Star Studio' : studioName.trim() || 'Star Studio';
 
   useEffect(() => {
-    if (isIOS) setActiveTab('ios');
+    if (isIOS) {
+      setActiveTab('ios');
+    } else if (typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+      setActiveTab('desktop');
+    }
   }, [isIOS]);
 
   useEffect(() => {
@@ -258,34 +263,74 @@ export function PWAInstallButton({
                   </div>
                 )}
 
-                {/* Segmented tabs: Android / iPhone */}
+                {/* Segmented tabs: Desktop / Android / iPhone */}
                 <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#F0F2F5] p-1">
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#F0F2F5] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('desktop')}
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        activeTab === 'desktop'
+                          ? 'bg-white text-[#111418] shadow-xs'
+                          : 'text-[#525B67] hover:text-[#111418]'
+                      }`}
+                    >
+                      Desktop / PC
+                    </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('android')}
-                      className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                         activeTab === 'android'
                           ? 'bg-white text-[#111418] shadow-xs'
                           : 'text-[#525B67] hover:text-[#111418]'
                       }`}
                     >
-                      Android (Chrome)
+                      Android
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('ios')}
-                      className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                         activeTab === 'ios'
                           ? 'bg-white text-[#111418] shadow-xs'
                           : 'text-[#525B67] hover:text-[#111418]'
                       }`}
                     >
-                      iPhone (Safari)
+                      iPhone
                     </button>
                   </div>
 
-                  {activeTab === 'android' ? (
+                  {activeTab === 'desktop' ? (
+                    <ol className="space-y-2.5 text-xs leading-relaxed text-[#3B424D]">
+                      <li className="flex gap-2.5">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#F0F2F5] font-mono text-[11px] font-semibold text-[#111418] tabular-nums">
+                          1
+                        </span>
+                        <span>
+                          Abra o mesmo endereço no <strong className="text-[#111418]">Google Chrome</strong> ou{' '}
+                          <strong className="text-[#111418]">Microsoft Edge</strong> do computador (Windows ou Mac).
+                        </span>
+                      </li>
+                      <li className="flex gap-2.5">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#F0F2F5] font-mono text-[11px] font-semibold text-[#111418] tabular-nums">
+                          2
+                        </span>
+                        <span>
+                          Clique no ícone <strong className="text-[#111418]">Instalar</strong> na barra de endereço (canto direito) ou abra o menu →{' '}
+                          <strong className="text-[#111418]">Transmitir, salvar e compartilhar → Instalar página como app</strong>.
+                        </span>
+                      </li>
+                      <li className="flex gap-2.5">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#F0F2F5] font-mono text-[11px] font-semibold text-[#111418] tabular-nums">
+                          3
+                        </span>
+                        <span>
+                          Todos os clientes, veículos, orçamentos, agenda e OS no Desktop acessam em tempo real o mesmo banco de dados do celular.
+                        </span>
+                      </li>
+                    </ol>
+                  ) : activeTab === 'android' ? (
                     <ol className="space-y-2.5 text-xs leading-relaxed text-[#3B424D]">
                       <li className="flex gap-2.5">
                         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#F0F2F5] font-mono text-[11px] font-semibold text-[#111418] tabular-nums">
@@ -423,9 +468,9 @@ export function PWAInstallButton({
                 )}
 
                 <p className="text-[11px] text-[#6E7785]">
-                  Dica: os agendamentos ficam salvos no aparelho. Use{' '}
-                  <strong className="text-[#111418]">Configurações → Backup local</strong> sempre
-                  que quiser transferir os dados para outro celular.
+                  Banco compartilhado: clientes, veículos, orçamentos, OS, agenda e configurações ficam sincronizados no banco central entre{' '}
+                  <strong className="text-[#111418]">Celular (App)</strong> e{' '}
+                  <strong className="text-[#111418]">Desktop</strong>.
                 </p>
               </div>
 
@@ -461,8 +506,8 @@ export function PWAInstallButton({
           onClick={handleTriggerClick}
           className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D4D9E2] bg-[#FAFBFD] px-3 py-2 text-xs font-semibold text-[#111418] transition-colors hover:border-[#9A5B13]/50 hover:bg-[#FBF4EB]"
         >
-          <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#9A5B13]" />
-          <span className="whitespace-nowrap">Salvar app no celular</span>
+          <Monitor className="h-3.5 w-3.5 shrink-0 text-[#9A5B13]" />
+          <span className="whitespace-nowrap">App Celular &amp; Desktop</span>
         </button>
       )}
 
@@ -470,8 +515,8 @@ export function PWAInstallButton({
         <button
           type="button"
           onClick={handleTriggerClick}
-          title="Salvar app no celular"
-          aria-label="Salvar app no celular"
+          title="Instalar no celular ou Desktop"
+          aria-label="Instalar no celular ou Desktop"
           className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#E3E6EC] bg-white text-[#9A5B13] transition-colors hover:border-[#9A5B13]/50 hover:bg-[#FBF4EB] lg:hidden"
         >
           <Smartphone className="h-4 w-4" />
@@ -499,8 +544,8 @@ export function PWAInstallButton({
                 : 'bg-[#111418] text-white hover:bg-[#232932]'
             }`}
           >
-            <Smartphone className="h-3.5 w-3.5" />
-            Salvar no celular / QR Code
+            <Monitor className="h-3.5 w-3.5" />
+            Celular &amp; Desktop / QR Code
           </button>
         </div>
       )}

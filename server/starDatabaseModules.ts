@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 function cleanStr(val: unknown, max: number): string {
@@ -66,6 +67,39 @@ function cleanSafeWebUrl(val: unknown, max: number, fieldLabel: string): string 
   }
 }
 
+function addMinutesDateTime(
+  dateIso: string,
+  timeStr: string,
+  addMinutes = 60
+): { inicio: string; fim: string } | null {
+  const dm = dateIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dm) return null;
+  const tm = (timeStr || '09:00').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const hh = tm ? Math.min(23, Math.max(0, Number(tm[1]))) : 9;
+  const mm = tm ? Math.min(59, Math.max(0, Number(tm[2]))) : 0;
+
+  const startUtc = new Date(
+    Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), hh, mm, 0)
+  );
+  const endUtc = new Date(startUtc.getTime() + Math.max(15, addMinutes) * 60 * 1000);
+  const fmt = (d: Date) =>
+    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      d.getUTCDate()
+    ).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(
+      d.getUTCMinutes()
+    ).padStart(2, '0')}:00`;
+  return { inicio: fmt(startUtc), fim: fmt(endUtc) };
+}
+
+function diffDaysFromToday(isoDate: string): number | null {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const targetUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
 export interface DbEmitente {
   id: number;
   nome: string;
@@ -103,7 +137,7 @@ export class StarStudioModules {
     const db = this.getDb();
     const clientes = db
       .prepare(`
-        SELECT idClientes, numero_cadastro, nomeCliente, telefone, celular, documento
+        SELECT idClientes, numero_cadastro, nomeCliente, telefone, celular, documento, email
         FROM clientes
         ORDER BY numero_cadastro ASC
       `)
@@ -111,7 +145,7 @@ export class StarStudioModules {
 
     const carros = db
       .prepare(`
-        SELECT idCarros, idClientes, carro, placa, montadora, cor, anoModelo, tipo
+        SELECT idCarros, idClientes, carro, placa, montadora, cor, anoModelo, tipo, bancoCouro
         FROM carros
         ORDER BY idCarros DESC
       `)
@@ -140,6 +174,7 @@ export class StarStudioModules {
         nomeCliente: String(c.nomeCliente ?? ''),
         telefone: String(c.celular || c.telefone || '').trim(),
         documento: String(c.documento ?? ''),
+        email: String(c.email ?? ''),
       })),
       carros: carros.map((v) => ({
         idCarros: Number(v.idCarros),
@@ -150,6 +185,7 @@ export class StarStudioModules {
         cor: String(v.cor ?? ''),
         anoModelo: String(v.anoModelo ?? ''),
         tipo: String(v.tipo ?? ''),
+        bancoCouro: String(v.bancoCouro || 'Não'),
       })),
       servicos: servicos.map((s) => ({
         idServicos: Number(s.idServicos),
@@ -186,6 +222,13 @@ export class StarStudioModules {
     const agendamentosTotal = cnt('SELECT COUNT(*) AS cnt FROM agendamentos');
     const agendamentosAtivos = cnt(
       "SELECT COUNT(*) AS cnt FROM agendamentos WHERE LOWER(status) IN ('pendente','confirmado')"
+    );
+    const orcamentosTotal = cnt('SELECT COUNT(*) AS cnt FROM orcamentos');
+    const orcamentosPendentes = cnt(
+      "SELECT COUNT(*) AS cnt FROM orcamentos WHERE LOWER(status) = 'pendente'"
+    );
+    const orcamentosAprovados = cnt(
+      "SELECT COUNT(*) AS cnt FROM orcamentos WHERE LOWER(status) = 'aprovado'"
     );
 
     const osStats = db
@@ -345,6 +388,136 @@ export class StarStudioModules {
       .prepare('SELECT * FROM emitente LIMIT 1')
       .get() as Record<string, unknown> | undefined;
 
+    const custoInsumosRow = db
+      .prepare(`
+        SELECT COALESCE(SUM(po.subTotal), 0) AS custoInsumos
+        FROM produtos_os po
+        INNER JOIN os o ON o.idOs = po.os_id
+        WHERE LOWER(COALESCE(o.status, '')) <> 'cancelado'
+      `)
+      .get() as { custoInsumos: number } | undefined;
+
+    const custoInsumosOs = Number(custoInsumosRow?.custoInsumos ?? 0);
+    const valorTotalOsNum = Number(osStats.valorTotalOs ?? 0);
+    const lucroEstimadoOs = Number((valorTotalOsNum - custoInsumosOs).toFixed(2));
+
+    // Pending quotes expiring soon (<= 3 days) or recently expired
+    const expiringQuotesRaw = db
+      .prepare(`
+        SELECT
+          q.idOrcamento, q.numero_orcamento, q.public_token, q.cliente_nome, q.cliente_telefone,
+          q.veiculo_modelo, q.veiculo_placa, q.data_validade, q.valor_total,
+          c.nomeCliente AS cliNomeAtual, c.celular AS cliCelular, c.telefone AS cliTelefone
+        FROM orcamentos q
+        LEFT JOIN clientes c ON c.idClientes = q.clientes_id
+        WHERE LOWER(q.status) = 'pendente'
+          AND q.data_validade IS NOT NULL
+          AND q.data_validade <> ''
+          AND julianday(q.data_validade) - julianday(date('now', 'localtime')) <= 3
+        ORDER BY q.data_validade ASC, q.numero_orcamento DESC
+        LIMIT 8
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const expiringQuotes = expiringQuotesRaw.map((q) => {
+      const validade = String(q.data_validade || '');
+      const diasParaVencer = diffDaysFromToday(validade) ?? 0;
+      return {
+        idOrcamento: Number(q.idOrcamento),
+        numero_orcamento: Number(q.numero_orcamento ?? q.idOrcamento),
+        public_token: String(q.public_token ?? ''),
+        cliente_nome: String(q.cliNomeAtual || q.cliente_nome || ''),
+        cliente_telefone: String(q.cliente_telefone || q.cliCelular || q.cliTelefone || '').trim(),
+        veiculo_modelo: String(q.veiculo_modelo || ''),
+        veiculo_placa: String(q.veiculo_placa || ''),
+        data_validade: validade,
+        valor_total: Number(q.valor_total ?? 0),
+        diasParaVencer,
+      };
+    });
+
+    // CRM Post-sale & Recurring Return Follow-ups
+    const crmRaw = db
+      .prepare(`
+        SELECT
+          c.idClientes, c.numero_cadastro, c.nomeCliente,
+          COALESCE(NULLIF(TRIM(c.celular), ''), NULLIF(TRIM(c.telefone), ''), '') AS telefone,
+          o.idOs, o.numero_os, o.dataInicial, o.proxima_data_manutencao, o.idCarros,
+          COALESCE(NULLIF(car.carro, ''), NULLIF(c.veiculo, ''), '') AS veiculo,
+          COALESCE(NULLIF(car.placa, ''), NULLIF(c.placa, ''), '') AS placa
+        FROM clientes c
+        INNER JOIN os o ON o.idOs = (
+          SELECT o2.idOs
+          FROM os o2
+          WHERE o2.clientes_id = c.idClientes
+            AND LOWER(COALESCE(o2.status, '')) <> 'cancelado'
+          ORDER BY COALESCE(o2.dataInicial, '0000-00-00') DESC, o2.idOs DESC
+          LIMIT 1
+        )
+        LEFT JOIN carros car ON car.idCarros = o.idCarros AND o.idCarros > 0
+        WHERE NOT EXISTS (
+          SELECT 1 FROM agendamentos a
+          WHERE a.cliente_id = c.idClientes
+            AND LOWER(a.status) IN ('pendente', 'confirmado')
+        )
+        ORDER BY
+          CASE WHEN o.proxima_data_manutencao IS NOT NULL AND o.proxima_data_manutencao <> '' THEN 0 ELSE 1 END,
+          o.proxima_data_manutencao ASC,
+          o.dataInicial ASC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const crmFollowUps: Array<{
+      clientes_id: number;
+      numero_cadastro: number;
+      nomeCliente: string;
+      telefone: string;
+      idCarros: number | null;
+      veiculo: string;
+      placa: string;
+      ultimaOsNumero: number;
+      ultimaOsData: string;
+      proximaManutencao: string | null;
+      diasSemRetorno: number;
+      motivo: string;
+    }> = [];
+
+    for (const r of crmRaw) {
+      const lastDate = r.dataInicial ? String(r.dataInicial) : '';
+      const nextMaint = r.proxima_data_manutencao ? String(r.proxima_data_manutencao) : null;
+      const daysSinceLast = lastDate ? Math.max(0, -(diffDaysFromToday(lastDate) ?? 0)) : 0;
+      const daysToMaint = nextMaint ? diffDaysFromToday(nextMaint) : null;
+
+      let motivo = '';
+      if (daysToMaint !== null && daysToMaint <= 15) {
+        motivo =
+          daysToMaint < 0
+            ? `Manutenção vencida há ${Math.abs(daysToMaint)} dia(s)`
+            : daysToMaint === 0
+              ? 'Manutenção vence hoje'
+              : `Manutenção em ${daysToMaint} dia(s)`;
+      } else if (daysSinceLast >= 90) {
+        motivo = `${daysSinceLast} dias desde a última OS`;
+      }
+
+      if (!motivo) continue;
+      crmFollowUps.push({
+        clientes_id: Number(r.idClientes),
+        numero_cadastro: Number(r.numero_cadastro),
+        nomeCliente: String(r.nomeCliente ?? ''),
+        telefone: String(r.telefone ?? '').trim(),
+        idCarros: Number(r.idCarros ?? 0) > 0 ? Number(r.idCarros) : null,
+        veiculo: String(r.veiculo ?? ''),
+        placa: String(r.placa ?? ''),
+        ultimaOsNumero: Number(r.numero_os ?? r.idOs),
+        ultimaOsData: lastDate,
+        proximaManutencao: nextMaint,
+        diasSemRetorno: daysSinceLast,
+        motivo,
+      });
+      if (crmFollowUps.length >= 8) break;
+    }
+
     const receitasPagas = Number(lancStats.receitasPagas ?? 0);
     const despesasPagas = Number(lancStats.despesasPagas ?? 0);
 
@@ -365,6 +538,9 @@ export class StarStudioModules {
         osCanceladas: Number(osStats.canceladas ?? 0),
         lancamentos: Number(lancStats.total ?? 0),
         lancamentosAbertos: Number(lancStats.qtdAbertos ?? 0),
+        orcamentos: orcamentosTotal,
+        orcamentosPendentes,
+        orcamentosAprovados,
       },
       finance: {
         receitasPagas,
@@ -372,7 +548,9 @@ export class StarStudioModules {
         saldoRealizado: receitasPagas - despesasPagas,
         receitasAbertas: Number(lancStats.receitasAbertas ?? 0),
         despesasAbertas: Number(lancStats.despesasAbertas ?? 0),
-        valorTotalOs: Number(osStats.valorTotalOs ?? 0),
+        valorTotalOs: valorTotalOsNum,
+        custoInsumosOs,
+        lucroEstimadoOs,
       },
       paymentBreakdown: paymentBreakdown.map((p) => ({
         forma: String(p.forma),
@@ -443,6 +621,8 @@ export class StarStudioModules {
             uf: String(emitente.uf ?? ''),
           }
         : null,
+      expiringQuotes,
+      crmFollowUps,
     };
   }
 
@@ -1101,6 +1281,18 @@ export class StarStudioModules {
       srvByOs.set(sr.os_id, list);
     }
 
+    const prodCostRows = db
+      .prepare(`
+        SELECT os_id, COALESCE(SUM(subTotal), 0) AS custoInsumos
+        FROM produtos_os
+        GROUP BY os_id
+      `)
+      .all() as Array<{ os_id: number; custoInsumos: number }>;
+    const costByOs = new Map<number, number>();
+    for (const pr of prodCostRows) {
+      costByOs.set(Number(pr.os_id), Number(pr.custoInsumos ?? 0));
+    }
+
     const osSeqRow = db
       .prepare('SELECT ultimo_numero FROM os_sequencia WHERE id = 1')
       .get() as { ultimo_numero: number } | undefined;
@@ -1116,6 +1308,8 @@ export class StarStudioModules {
       const status = String(r.status || 'Aberto');
       statusesSet.add(status);
       const hasCar = Number(r.idCarros) > 0 && (Boolean(r.carModelo) || Boolean(r.carPlaca));
+      const valorTotal = Number(r.valorTotal ?? 0);
+      const custoInsumos = Number((costByOs.get(idOs) ?? 0).toFixed(2));
       return {
         idOs,
         numero_os,
@@ -1124,7 +1318,9 @@ export class StarStudioModules {
         garantia: String(r.garantia ?? ''),
         status,
         faturado: Number(r.faturado) === 1,
-        valorTotal: Number(r.valorTotal ?? 0),
+        valorTotal,
+        custoInsumos,
+        margemOs: Number((valorTotal - custoInsumos).toFixed(2)),
         desconto: Number(r.desconto ?? 0),
         valorDesconto: Number(r.valor_desconto ?? 0),
         clientes_id: Number(r.clientes_id),
@@ -1209,6 +1405,72 @@ export class StarStudioModules {
     };
   }
 
+  private consumeServiceProductsForOs(
+    db: DatabaseSync,
+    osId: number,
+    services: Array<{ servicos_id: number; quantidade: number }>,
+    extraProducts: Array<{ produtos_id: number; quantidade: number }> = []
+  ): number {
+    const qtyByProd = new Map<number, number>();
+
+    const recipeStmt = db.prepare(`
+      SELECT produtos_id, quantidade
+      FROM servico_produtos
+      WHERE servicos_id = ?
+    `);
+    for (const srv of services) {
+      if (!srv.servicos_id || srv.servicos_id <= 0) continue;
+      const rows = recipeStmt.all(srv.servicos_id) as Array<{
+        produtos_id: number;
+        quantidade: number;
+      }>;
+      for (const r of rows) {
+        const pid = Number(r.produtos_id);
+        const q = Math.max(0, Number(r.quantidade ?? 0)) * Math.max(1, Number(srv.quantidade ?? 1));
+        if (pid > 0 && q > 0) {
+          qtyByProd.set(pid, (qtyByProd.get(pid) ?? 0) + q);
+        }
+      }
+    }
+
+    for (const ep of extraProducts) {
+      const pid = Math.trunc(Number(ep.produtos_id || 0));
+      const q = Math.max(0, Number(ep.quantidade || 0));
+      if (pid > 0 && q > 0) {
+        qtyByProd.set(pid, (qtyByProd.get(pid) ?? 0) + q);
+      }
+    }
+
+    if (qtyByProd.size === 0) return 0;
+
+    const prodStmt = db.prepare(
+      'SELECT idProdutos, descricao, precoCompra, precoVenda, estoque FROM produtos WHERE idProdutos = ?'
+    );
+    const insProdOs = db.prepare(`
+      INSERT INTO produtos_os (quantidade, descricao, preco, os_id, produtos_id, subTotal)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const updStock = db.prepare('UPDATE produtos SET estoque = MAX(0, estoque - ?) WHERE idProdutos = ?');
+
+    let consumedCount = 0;
+    for (const [pid, rawQty] of qtyByProd.entries()) {
+      const prod = prodStmt.get(pid) as
+        | { idProdutos: number; descricao: string; precoCompra: number | null; precoVenda: number; estoque: number }
+        | undefined;
+      if (!prod) continue;
+      const unitQty = Math.max(1, Math.round(rawQty));
+      const unitCost =
+        prod.precoCompra !== null && Number(prod.precoCompra) > 0
+          ? Number(prod.precoCompra)
+          : Number(prod.precoVenda ?? 0);
+      const subTotal = Number((unitCost * rawQty).toFixed(2));
+      insProdOs.run(unitQty, prod.descricao, Number(unitCost.toFixed(2)), osId, pid, subTotal);
+      updStock.run(unitQty, pid);
+      consumedCount++;
+    }
+    return consumedCount;
+  }
+
   public createOs(input: Record<string, unknown>) {
     const db = this.getDb();
     const clientesId = Math.trunc(safeNum(input.clientes_id, 0));
@@ -1262,6 +1524,17 @@ export class StarStudioModules {
         preco,
         subTotal,
       });
+    }
+
+    const extraProducts: Array<{ produtos_id: number; quantidade: number }> = [];
+    if (Array.isArray(input.produtos)) {
+      for (const pItem of input.produtos) {
+        if (!pItem || typeof pItem !== 'object') continue;
+        const rec = pItem as Record<string, unknown>;
+        const pid = Math.trunc(safeNum(rec.produtos_id, 0));
+        const qty = Math.max(0, safeNum(rec.quantidade, 0));
+        if (pid > 0 && qty > 0) extraProducts.push({ produtos_id: pid, quantidade: qty });
+      }
     }
 
     const sumServices = parsedServices.reduce((s, x) => s + x.subTotal, 0);
@@ -1336,6 +1609,10 @@ export class StarStudioModules {
       `);
       for (const s of parsedServices) {
         insSrv.run(s.servico, s.quantidade, s.preco, newOsId, s.servicos_id, s.subTotal, dataInicial);
+      }
+
+      if (input.consumirInsumos !== false && status !== 'Cancelado') {
+        this.consumeServiceProductsForOs(db, newOsId, parsedServices, extraProducts);
       }
 
       // Optional automatic financial entry when creating directly as faturado + forma_pgto selected
@@ -1843,4 +2120,2502 @@ export class StarStudioModules {
 
     return this.getEmitente();
   }
+
+  /* ========================= ORÇAMENTOS (orcamentos) ========================= */
+  private addDaysToIso(isoDate: string, days: number): string {
+    const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return isoDate;
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    d.setUTCDate(d.getUTCDate() + Math.max(1, Math.min(365, Math.trunc(days || 7))));
+    return d.toISOString().slice(0, 10);
+  }
+
+  private parseJsonArray<T>(raw: unknown): T[] {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private mapOrcamentoRow(r: Record<string, unknown>) {
+    const servicos = this.parseJsonArray<{
+      servicos_id?: number;
+      nome: string;
+      category?: string;
+      quantidade: number;
+      precoCartao: number;
+      precoPix: number;
+      isCustom?: boolean;
+    }>(r.servicos_json);
+    const vistoriaTags = this.parseJsonArray<string>(r.vistoria_tags_json);
+    const vistoriaMarks = this.parseJsonArray<{ zone: string; type: string; note?: string }>(
+      r.vistoria_marks_json
+    );
+    const cliId = r.clientes_id !== null && r.clientes_id !== undefined ? Number(r.clientes_id) : null;
+    const carId = r.idCarros !== null && r.idCarros !== undefined ? Number(r.idCarros) : null;
+    const osId = r.os_id !== null && r.os_id !== undefined ? Number(r.os_id) : null;
+    const numOs = r.numero_os !== null && r.numero_os !== undefined ? Number(r.numero_os) : null;
+
+    return {
+      idOrcamento: Number(r.idOrcamento),
+      numero_orcamento: Number(r.numero_orcamento ?? r.idOrcamento),
+      public_token: String(r.public_token || ''),
+      status: String(r.status || 'pendente') as 'pendente' | 'aprovado' | 'recusado',
+      clientes_id: cliId && cliId > 0 ? cliId : null,
+      clienteNumeroCadastro:
+        r.cliNumeroCadastro !== null && r.cliNumeroCadastro !== undefined
+          ? Number(r.cliNumeroCadastro)
+          : null,
+      cliente_nome: String(r.cliNomeAtual || r.cliente_nome || ''),
+      cliente_telefone: String(r.cliente_telefone || r.cliCelular || r.cliTelefone || ''),
+      cliente_documento: String(r.cliente_documento || r.cliDocumento || ''),
+      cliente_email: String(r.cliente_email || r.cliEmail || ''),
+      idCarros: carId && carId > 0 ? carId : null,
+      veiculo_modelo: String(r.veiculo_modelo || r.carModelo || ''),
+      veiculo_montadora: String(r.veiculo_montadora || r.carMontadora || ''),
+      veiculo_placa: String(r.veiculo_placa || r.carPlaca || ''),
+      veiculo_cor: String(r.veiculo_cor || r.carCor || ''),
+      veiculo_ano: String(r.veiculo_ano || r.carAno || ''),
+      veiculo_tipo: String(r.veiculo_tipo || r.carTipo || 'Carro'),
+      veiculo_banco_couro: String(r.veiculo_banco_couro || r.carCouro || 'Não'),
+      data_emissao: String(r.data_emissao || ''),
+      validade_dias: Number(r.validade_dias ?? 7),
+      data_validade: r.data_validade ? String(r.data_validade) : null,
+      data_prevista: r.data_prevista ? String(r.data_prevista) : null,
+      hora_prevista: r.hora_prevista ? String(r.hora_prevista) : null,
+      agendamento_id:
+        r.agendamento_id !== null && r.agendamento_id !== undefined && Number(r.agendamento_id) > 0
+          ? Number(r.agendamento_id)
+          : null,
+      servicos,
+      forma_pgto_prevista: String(r.forma_pgto_prevista || 'pix'),
+      parcelas: Number(r.parcelas ?? 5),
+      pix_modo: String(r.pix_modo || 'catalog'),
+      pix_desconto_percent: Number(r.pix_desconto_percent ?? 10),
+      pix_valor_manual: Number(r.pix_valor_manual ?? 0),
+      desconto: Number(r.desconto ?? 0),
+      tipo_desconto: String(r.tipo_desconto || 'real'),
+      valor_cartao: Number(r.valor_cartao ?? 0),
+      valor_pix: Number(r.valor_pix ?? 0),
+      valor_total: Number(r.valor_total ?? 0),
+      vistoria_tags: vistoriaTags,
+      vistoria_notas: String(r.vistoria_notas ?? ''),
+      vistoria_marks: vistoriaMarks,
+      observacoes: String(r.observacoes ?? ''),
+      os_id: osId && osId > 0 ? osId : null,
+      numero_os: numOs && numOs > 0 ? numOs : null,
+      os_status: r.osStatus ? String(r.osStatus) : null,
+      aprovado_em: r.aprovado_em ? String(r.aprovado_em) : null,
+      recusado_em: r.recusado_em ? String(r.recusado_em) : null,
+      motivo_recusa: String(r.motivo_recusa ?? ''),
+      cliente_aprovou_em: r.cliente_aprovou_em ? String(r.cliente_aprovou_em) : null,
+      cliente_ajuste_em: r.cliente_ajuste_em ? String(r.cliente_ajuste_em) : null,
+      cliente_comentario: String(r.cliente_comentario ?? ''),
+      criado_em: r.criado_em ? String(r.criado_em) : null,
+      atualizado_em: r.atualizado_em ? String(r.atualizado_em) : null,
+    };
+  }
+
+  private normalizeOrcamentoPayload(input: Record<string, unknown>) {
+    const db = this.getDb();
+    const rawCliId =
+      input.clientes_id !== null && input.clientes_id !== undefined && input.clientes_id !== ''
+        ? Math.trunc(safeNum(input.clientes_id, 0))
+        : null;
+    let clientesId: number | null = null;
+    let clienteNome = cleanStr(input.cliente_nome, 255);
+    let clienteTelefone = cleanStr(input.cliente_telefone, 30);
+    let clienteDocumento = cleanStr(input.cliente_documento, 30);
+    let clienteEmail = cleanStr(input.cliente_email, 120);
+
+    if (rawCliId && rawCliId > 0) {
+      const cli = db
+        .prepare(
+          'SELECT idClientes, nomeCliente, celular, telefone, documento, email FROM clientes WHERE idClientes = ?'
+        )
+        .get(rawCliId) as
+        | {
+            idClientes: number;
+            nomeCliente: string;
+            celular: string;
+            telefone: string;
+            documento: string;
+            email: string;
+          }
+        | undefined;
+      if (cli) {
+        clientesId = cli.idClientes;
+        if (!clienteNome) clienteNome = cli.nomeCliente;
+        if (!clienteTelefone) clienteTelefone = (cli.celular || cli.telefone || '').trim();
+        if (!clienteDocumento) clienteDocumento = cli.documento || '';
+        if (!clienteEmail) clienteEmail = cli.email || '';
+      }
+    }
+
+    if (clienteNome.length < 2) {
+      throw new Error('Informe o nome do cliente para salvar o orçamento.');
+    }
+
+    const rawCarId =
+      input.idCarros !== null && input.idCarros !== undefined && input.idCarros !== ''
+        ? Math.trunc(safeNum(input.idCarros, 0))
+        : null;
+    let idCarros: number | null = null;
+    let veiculoModelo = cleanStr(input.veiculo_modelo, 255);
+    let veiculoMontadora = cleanStr(input.veiculo_montadora, 255);
+    let veiculoPlaca = cleanStr(input.veiculo_placa, 12).toUpperCase();
+    let veiculoCor = cleanStr(input.veiculo_cor, 50);
+    let veiculoAno = cleanStr(input.veiculo_ano, 10);
+    let veiculoTipo = cleanStr(input.veiculo_tipo, 30) || 'Carro';
+    let veiculoBancoCouro = cleanStr(input.veiculo_banco_couro, 5) === 'Sim' ? 'Sim' : 'Não';
+
+    if (rawCarId && rawCarId > 0) {
+      const car = db
+        .prepare(
+          'SELECT idCarros, idClientes, carro, montadora, placa, cor, anoModelo, tipo, bancoCouro FROM carros WHERE idCarros = ?'
+        )
+        .get(rawCarId) as Record<string, unknown> | undefined;
+      if (car && (!clientesId || Number(car.idClientes) === clientesId)) {
+        idCarros = Number(car.idCarros);
+        if (!veiculoModelo) veiculoModelo = String(car.carro ?? '');
+        if (!veiculoMontadora) veiculoMontadora = String(car.montadora ?? '');
+        if (!veiculoPlaca) veiculoPlaca = String(car.placa ?? '').toUpperCase();
+        if (!veiculoCor) veiculoCor = String(car.cor ?? '');
+        if (!veiculoAno) veiculoAno = String(car.anoModelo ?? '');
+        if (!input.veiculo_tipo) veiculoTipo = String(car.tipo || 'Carro');
+        if (!input.veiculo_banco_couro) {
+          veiculoBancoCouro = String(car.bancoCouro || 'Não') === 'Sim' ? 'Sim' : 'Não';
+        }
+      }
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const dataEmissao = safeDate(input.data_emissao) || today;
+    const validadeDias = Math.max(1, Math.min(365, Math.trunc(safeNum(input.validade_dias, 7))));
+    const dataValidade = this.addDaysToIso(dataEmissao, validadeDias);
+    const dataPrevista = safeDate(input.data_prevista);
+    const rawHoraPrev = cleanStr(input.hora_prevista, 5);
+    const horaPrevista = /^\d{2}:\d{2}$/.test(rawHoraPrev) ? rawHoraPrev : null;
+
+    const rawServicos = Array.isArray(input.servicos) ? input.servicos : [];
+    const servicos: Array<{
+      servicos_id?: number;
+      nome: string;
+      category: string;
+      quantidade: number;
+      precoCartao: number;
+      precoPix: number;
+      isCustom: boolean;
+    }> = [];
+
+    for (const item of rawServicos) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const nome = cleanStr(rec.nome ?? rec.name, 255);
+      if (!nome) continue;
+      const sid = Math.trunc(safeNum(rec.servicos_id, 0));
+      const quantidade = Math.max(1, Math.min(99, safeNum(rec.quantidade, 1)));
+      const precoCartao = Math.max(0, Number(safeNum(rec.precoCartao ?? rec.priceCard, 0).toFixed(2)));
+      const precoPix = Math.max(
+        0,
+        Number(safeNum(rec.precoPix ?? rec.pricePix, precoCartao).toFixed(2))
+      );
+      servicos.push({
+        ...(sid > 0 ? { servicos_id: sid } : {}),
+        nome,
+        category: cleanStr(rec.category, 60) || 'Serviço',
+        quantidade,
+        precoCartao,
+        precoPix,
+        isCustom: Boolean(rec.isCustom) || sid <= 0,
+      });
+    }
+
+    const formaPgto = ['pix', 'credito', 'debito', 'dinheiro'].includes(
+      String(input.forma_pgto_prevista || '').toLowerCase()
+    )
+      ? String(input.forma_pgto_prevista).toLowerCase()
+      : 'pix';
+    const parcelas = Math.max(1, Math.min(12, Math.trunc(safeNum(input.parcelas, 5))));
+    const pixModo = ['catalog', 'percent', 'manual'].includes(String(input.pix_modo || ''))
+      ? String(input.pix_modo)
+      : 'catalog';
+    const pixDescontoPercent = Math.max(0, Math.min(90, safeNum(input.pix_desconto_percent, 10)));
+    const pixValorManual = Math.max(0, Number(safeNum(input.pix_valor_manual, 0).toFixed(2)));
+
+    const rawCartao = servicos.reduce((s, x) => s + x.quantidade * x.precoCartao, 0);
+    const rawCatalogPix = servicos.reduce((s, x) => s + x.quantidade * x.precoPix, 0);
+
+    const desconto = Math.max(0, Number(safeNum(input.desconto, 0).toFixed(2)));
+    const tipoDesconto = input.tipo_desconto === 'porcento' ? 'porcento' : 'real';
+    const discCartaoAmt =
+      tipoDesconto === 'porcento'
+        ? Math.min(rawCartao, Number(((rawCartao * desconto) / 100).toFixed(2)))
+        : Math.min(rawCartao, desconto);
+
+    const valorCartao = Math.max(0, Number((rawCartao - discCartaoAmt).toFixed(2)));
+    let valorPix = Math.max(0, Number((rawCatalogPix - discCartaoAmt).toFixed(2)));
+    if (pixModo === 'percent') {
+      valorPix = Math.max(0, Number((valorCartao * (1 - pixDescontoPercent / 100)).toFixed(2)));
+    } else if (pixModo === 'manual') {
+      valorPix = pixValorManual;
+    }
+
+    const valorTotal = formaPgto === 'pix' ? valorPix : valorCartao;
+
+    const vistoriaTags = Array.isArray(input.vistoria_tags)
+      ? input.vistoria_tags.map((t) => cleanStr(t, 120)).filter(Boolean)
+      : [];
+    const vistoriaNotas = cleanMultiline(input.vistoria_notas, 2000);
+    const vistoriaMarks = Array.isArray(input.vistoria_marks)
+      ? input.vistoria_marks
+          .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+          .map((m) => ({
+            zone: cleanStr(m.zone, 60),
+            type: cleanStr(m.type, 30),
+            ...(m.note ? { note: cleanStr(m.note, 200) } : {}),
+          }))
+          .filter((m) => m.zone && m.type)
+      : [];
+    const observacoes = cleanMultiline(input.observacoes, 3000);
+
+    return {
+      clientesId,
+      clienteNome,
+      clienteTelefone,
+      clienteDocumento,
+      clienteEmail,
+      idCarros,
+      veiculoModelo,
+      veiculoMontadora,
+      veiculoPlaca,
+      veiculoCor,
+      veiculoAno,
+      veiculoTipo,
+      veiculoBancoCouro,
+      dataEmissao,
+      validadeDias,
+      dataValidade,
+      dataPrevista,
+      horaPrevista,
+      servicos,
+      formaPgto,
+      parcelas,
+      pixModo,
+      pixDescontoPercent,
+      pixValorManual,
+      desconto,
+      tipoDesconto,
+      valorCartao,
+      valorPix,
+      valorTotal,
+      vistoriaTags,
+      vistoriaNotas,
+      vistoriaMarks,
+      observacoes,
+    };
+  }
+
+  public listOrcamentos(params: { search?: string; status?: string; dir?: string }) {
+    const db = this.getDb();
+    const sortDir = params.dir === 'asc' ? 'ASC' : 'DESC';
+
+    const rows = db
+      .prepare(`
+        SELECT
+          q.*,
+          c.numero_cadastro AS cliNumeroCadastro,
+          c.nomeCliente AS cliNomeAtual,
+          c.celular AS cliCelular,
+          c.telefone AS cliTelefone,
+          c.documento AS cliDocumento,
+          c.email AS cliEmail,
+          car.carro AS carModelo,
+          car.montadora AS carMontadora,
+          car.placa AS carPlaca,
+          car.cor AS carCor,
+          car.anoModelo AS carAno,
+          car.tipo AS carTipo,
+          car.bancoCouro AS carCouro,
+          o.status AS osStatus
+        FROM orcamentos q
+        LEFT JOIN clientes c ON c.idClientes = q.clientes_id
+        LEFT JOIN carros car ON car.idCarros = q.idCarros
+        LEFT JOIN os o ON o.idOs = q.os_id
+        ORDER BY q.numero_orcamento ${sortDir}, q.idOrcamento ${sortDir}
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const all = rows.map((r) => this.mapOrcamentoRow(r));
+    const seqRow = db
+      .prepare('SELECT ultimo_numero FROM orcamentos_sequencia WHERE id = 1')
+      .get() as { ultimo_numero: number } | undefined;
+
+    const isExpiringOrExpired = (q: (typeof all)[number]) => {
+      if (q.status !== 'pendente' || !q.data_validade) return false;
+      const d = diffDaysFromToday(q.data_validade);
+      return d !== null && d <= 3;
+    };
+    const isAdjustmentRequested = (q: (typeof all)[number]) =>
+      q.status === 'pendente' && Boolean(q.cliente_ajuste_em);
+
+    const pendentes = all.filter((q) => q.status === 'pendente');
+    const aprovados = all.filter((q) => q.status === 'aprovado');
+    const recusados = all.filter((q) => q.status === 'recusado');
+    const decided = aprovados.length + recusados.length;
+    const vencendoOuVencidos = all.filter(isExpiringOrExpired).length;
+    const ajustesSolicitados = all.filter(isAdjustmentRequested).length;
+
+    const metrics = {
+      total: all.length,
+      pendentes: pendentes.length,
+      aprovados: aprovados.length,
+      recusados: recusados.length,
+      vencendoOuVencidos,
+      ajustesSolicitados,
+      valorPendente: pendentes.reduce((s, x) => s + x.valor_total, 0),
+      valorAprovado: aprovados.reduce((s, x) => s + x.valor_total, 0),
+      valorTotal: all.reduce((s, x) => s + x.valor_total, 0),
+      taxaAprovacao: decided > 0 ? Math.round((aprovados.length / decided) * 100) : 0,
+      proximoNumero: (seqRow?.ultimo_numero ?? all.length) + 1,
+    };
+
+    const qSearch = normSearch(params.search || '');
+    const qDigits = (params.search || '').replace(/\D/g, '');
+    const stFilter = (params.status || 'todos').toLowerCase();
+
+    const filtered = all.filter((item) => {
+      if (stFilter === 'vencendo') {
+        if (!isExpiringOrExpired(item)) return false;
+      } else if (stFilter === 'ajuste') {
+        if (!isAdjustmentRequested(item)) return false;
+      } else if (stFilter !== 'todos' && item.status.toLowerCase() !== stFilter) {
+        return false;
+      }
+      if (!qSearch) return true;
+      const plateClean = item.veiculo_placa.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+      const qAlnum = (params.search || '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+      return (
+        normSearch(item.cliente_nome).includes(qSearch) ||
+        normSearch(item.veiculo_modelo).includes(qSearch) ||
+        normSearch(item.veiculo_montadora).includes(qSearch) ||
+        item.veiculo_placa.toLowerCase().includes(qSearch) ||
+        (qAlnum.length >= 2 && plateClean.includes(qAlnum)) ||
+        normSearch(item.cliente_telefone).includes(qSearch) ||
+        (qDigits.length >= 3 && item.cliente_telefone.replace(/\D/g, '').includes(qDigits)) ||
+        String(item.numero_orcamento) === qSearch.replace(/^orc[-\s#]*/i, '') ||
+        (item.numero_os !== null && String(item.numero_os) === qSearch.replace(/^os[-\s#]*/i, '')) ||
+        item.servicos.some((s) => normSearch(s.nome).includes(qSearch))
+      );
+    });
+
+    return { orcamentos: filtered, metrics };
+  }
+
+  public getOrcamento(idOrcamento: number) {
+    const db = this.getDb();
+    const row = db
+      .prepare(`
+        SELECT
+          q.*,
+          c.numero_cadastro AS cliNumeroCadastro,
+          c.nomeCliente AS cliNomeAtual,
+          c.celular AS cliCelular,
+          c.telefone AS cliTelefone,
+          c.documento AS cliDocumento,
+          c.email AS cliEmail,
+          car.carro AS carModelo,
+          car.montadora AS carMontadora,
+          car.placa AS carPlaca,
+          car.cor AS carCor,
+          car.anoModelo AS carAno,
+          car.tipo AS carTipo,
+          car.bancoCouro AS carCouro,
+          o.status AS osStatus
+        FROM orcamentos q
+        LEFT JOIN clientes c ON c.idClientes = q.clientes_id
+        LEFT JOIN carros car ON car.idCarros = q.idCarros
+        LEFT JOIN os o ON o.idOs = q.os_id
+        WHERE q.idOrcamento = ?
+      `)
+      .get(idOrcamento) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return this.mapOrcamentoRow(row);
+  }
+
+  public createOrcamento(input: Record<string, unknown>) {
+    const db = this.getDb();
+    const p = this.normalizeOrcamentoPayload(input);
+    const now = nowDateTimeSQL();
+    const publicToken = crypto.randomBytes(16).toString('hex');
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const seqRow = db
+        .prepare('SELECT ultimo_numero FROM orcamentos_sequencia WHERE id = 1')
+        .get() as { ultimo_numero: number } | undefined;
+      const maxRow = db
+        .prepare('SELECT COALESCE(MAX(numero_orcamento), 0) AS mx FROM orcamentos')
+        .get() as { mx: number };
+      const nextNum = Math.max(seqRow?.ultimo_numero ?? 0, maxRow.mx) + 1;
+      db.prepare('UPDATE orcamentos_sequencia SET ultimo_numero = ? WHERE id = 1').run(nextNum);
+
+      const res = db
+        .prepare(`
+          INSERT INTO orcamentos (
+            numero_orcamento, public_token, status, clientes_id, cliente_nome, cliente_telefone, cliente_documento, cliente_email,
+            idCarros, veiculo_modelo, veiculo_montadora, veiculo_placa, veiculo_cor, veiculo_ano, veiculo_tipo, veiculo_banco_couro,
+            data_emissao, validade_dias, data_validade, data_prevista, hora_prevista, servicos_json, forma_pgto_prevista, parcelas,
+            pix_modo, pix_desconto_percent, pix_valor_manual, desconto, tipo_desconto,
+            valor_cartao, valor_pix, valor_total, vistoria_tags_json, vistoria_notas, vistoria_marks_json,
+            observacoes, criado_em, atualizado_em
+          ) VALUES (?, ?, 'pendente', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          nextNum,
+          publicToken,
+          p.clientesId,
+          p.clienteNome,
+          p.clienteTelefone,
+          p.clienteDocumento,
+          p.clienteEmail,
+          p.idCarros,
+          p.veiculoModelo,
+          p.veiculoMontadora,
+          p.veiculoPlaca,
+          p.veiculoCor,
+          p.veiculoAno,
+          p.veiculoTipo,
+          p.veiculoBancoCouro,
+          p.dataEmissao,
+          p.validadeDias,
+          p.dataValidade,
+          p.dataPrevista,
+          p.horaPrevista,
+          JSON.stringify(p.servicos),
+          p.formaPgto,
+          p.parcelas,
+          p.pixModo,
+          p.pixDescontoPercent,
+          p.pixValorManual,
+          p.desconto,
+          p.tipoDesconto,
+          p.valorCartao,
+          p.valorPix,
+          p.valorTotal,
+          JSON.stringify(p.vistoriaTags),
+          p.vistoriaNotas,
+          JSON.stringify(p.vistoriaMarks),
+          p.observacoes,
+          now,
+          now
+        );
+
+      const newId = Number(res.lastInsertRowid);
+      db.exec('COMMIT;');
+      return { idOrcamento: newId, numero_orcamento: nextNum, orcamento: this.getOrcamento(newId)! };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public updateOrcamento(idOrcamento: number, input: Record<string, unknown>) {
+    const db = this.getDb();
+    const existing = db
+      .prepare('SELECT idOrcamento, status, os_id FROM orcamentos WHERE idOrcamento = ?')
+      .get(idOrcamento) as { idOrcamento: number; status: string; os_id: number | null } | undefined;
+    if (!existing) throw new Error('Orçamento não encontrado.');
+    if (existing.status === 'aprovado' && existing.os_id) {
+      throw new Error('Este orçamento já foi aprovado e convertido em OS. Edite a OS diretamente.');
+    }
+
+    const p = this.normalizeOrcamentoPayload(input);
+    const now = nowDateTimeSQL();
+
+    db.prepare(`
+      UPDATE orcamentos SET
+        clientes_id = ?, cliente_nome = ?, cliente_telefone = ?, cliente_documento = ?, cliente_email = ?,
+        idCarros = ?, veiculo_modelo = ?, veiculo_montadora = ?, veiculo_placa = ?, veiculo_cor = ?,
+        veiculo_ano = ?, veiculo_tipo = ?, veiculo_banco_couro = ?,
+        data_emissao = ?, validade_dias = ?, data_validade = ?, data_prevista = ?, hora_prevista = ?, servicos_json = ?,
+        forma_pgto_prevista = ?, parcelas = ?, pix_modo = ?, pix_desconto_percent = ?, pix_valor_manual = ?,
+        desconto = ?, tipo_desconto = ?, valor_cartao = ?, valor_pix = ?, valor_total = ?,
+        vistoria_tags_json = ?, vistoria_notas = ?, vistoria_marks_json = ?, observacoes = ?, atualizado_em = ?
+      WHERE idOrcamento = ?
+    `).run(
+      p.clientesId,
+      p.clienteNome,
+      p.clienteTelefone,
+      p.clienteDocumento,
+      p.clienteEmail,
+      p.idCarros,
+      p.veiculoModelo,
+      p.veiculoMontadora,
+      p.veiculoPlaca,
+      p.veiculoCor,
+      p.veiculoAno,
+      p.veiculoTipo,
+      p.veiculoBancoCouro,
+      p.dataEmissao,
+      p.validadeDias,
+      p.dataValidade,
+      p.dataPrevista,
+      p.horaPrevista,
+      JSON.stringify(p.servicos),
+      p.formaPgto,
+      p.parcelas,
+      p.pixModo,
+      p.pixDescontoPercent,
+      p.pixValorManual,
+      p.desconto,
+      p.tipoDesconto,
+      p.valorCartao,
+      p.valorPix,
+      p.valorTotal,
+      JSON.stringify(p.vistoriaTags),
+      p.vistoriaNotas,
+      JSON.stringify(p.vistoriaMarks),
+      p.observacoes,
+      now,
+      idOrcamento
+    );
+
+    return { ok: true, orcamento: this.getOrcamento(idOrcamento)! };
+  }
+
+  public updateOrcamentoStatus(idOrcamento: number, rawStatus: string, motivoRecusa?: string) {
+    const db = this.getDb();
+    const cur = db
+      .prepare('SELECT idOrcamento, status, os_id FROM orcamentos WHERE idOrcamento = ?')
+      .get(idOrcamento) as { idOrcamento: number; status: string; os_id: number | null } | undefined;
+    if (!cur) throw new Error('Orçamento não encontrado.');
+    if (cur.status === 'aprovado' && cur.os_id) {
+      throw new Error('Orçamento já aprovado e convertido em OS.');
+    }
+
+    const status = cleanStr(rawStatus, 24).toLowerCase();
+    const now = nowDateTimeSQL();
+    if (status === 'resolver_ajuste') {
+      db.prepare(`
+        UPDATE orcamentos
+        SET cliente_ajuste_em = NULL,
+            atualizado_em = ?
+        WHERE idOrcamento = ?
+      `).run(now, idOrcamento);
+      return { ok: true, orcamento: this.getOrcamento(idOrcamento)! };
+    }
+
+    if (status !== 'pendente' && status !== 'recusado') {
+      throw new Error('Use a ação de aprovação para aprovar o orçamento e gerar a OS.');
+    }
+
+    db.prepare(`
+      UPDATE orcamentos
+      SET status = ?,
+          recusado_em = ?,
+          motivo_recusa = ?,
+          cliente_ajuste_em = CASE WHEN ? = 'recusado' THEN NULL ELSE cliente_ajuste_em END,
+          atualizado_em = ?
+      WHERE idOrcamento = ?
+    `).run(
+      status,
+      status === 'recusado' ? now : null,
+      status === 'recusado' ? cleanStr(motivoRecusa, 300) : '',
+      status,
+      now,
+      idOrcamento
+    );
+
+    return { ok: true, orcamento: this.getOrcamento(idOrcamento)! };
+  }
+
+  /**
+   * Approves a quote atomically:
+   * 1. Ensures client exists in `clientes` (creates with sequential `numero_cadastro` if new)
+   * 2. Ensures vehicle exists in `carros` (creates linked to client if new)
+   * 3. Ensures each service exists in `servicos`
+   * 4. Creates the Service Order (`os` + `servicos_os`) with atomic `numero_os`
+   * 5. Marks the quote as `aprovado` and links `clientes_id`, `idCarros`, `os_id`, `numero_os`
+   */
+  public aprovarOrcamento(
+    idOrcamento: number,
+    options?: {
+      osStatus?: string;
+      data_prevista?: string;
+      hora_prevista?: string;
+      viaPublico?: boolean;
+      comentarioCliente?: string;
+    }
+  ) {
+    const db = this.getDb();
+    const raw = db
+      .prepare('SELECT * FROM orcamentos WHERE idOrcamento = ?')
+      .get(idOrcamento) as Record<string, unknown> | undefined;
+    if (!raw) throw new Error('Orçamento não encontrado.');
+    if (String(raw.status) === 'aprovado' && Number(raw.os_id) > 0) {
+      const osNum = String(raw.numero_os ?? raw.os_id).padStart(2, '0');
+      throw new Error(`Este orçamento já foi aprovado e gerou a OS ${osNum}.`);
+    }
+
+    const orc = this.mapOrcamentoRow(raw);
+    const today = new Date().toISOString().slice(0, 10);
+    const now = nowDateTimeSQL();
+    const allowedOsStatus = new Set(['Aberto', 'Em Andamento', 'Orçamento']);
+    const osStatus = options?.osStatus && allowedOsStatus.has(options.osStatus) ? options.osStatus : 'Aberto';
+
+    const scheduledDate = safeDate(options?.data_prevista) || safeDate(orc.data_prevista);
+    const rawSchedTime = cleanStr(options?.hora_prevista, 5) || cleanStr(orc.hora_prevista, 5);
+    const scheduledTime = /^\d{2}:\d{2}$/.test(rawSchedTime) ? rawSchedTime : scheduledDate ? '09:00' : null;
+    const clientComment = options?.comentarioCliente
+      ? cleanMultiline(options.comentarioCliente, 500)
+      : orc.cliente_comentario;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      // 1. Resolve or create Client
+      let clientesId = orc.clientes_id ?? 0;
+      let clienteNumeroCadastro = orc.clienteNumeroCadastro ?? 0;
+      let clienteNome = orc.cliente_nome.trim();
+      let clientCreated = false;
+
+      if (clientesId > 0) {
+        const existingCli = db
+          .prepare('SELECT idClientes, numero_cadastro, nomeCliente FROM clientes WHERE idClientes = ?')
+          .get(clientesId) as { idClientes: number; numero_cadastro: number; nomeCliente: string } | undefined;
+        if (existingCli) {
+          clientesId = existingCli.idClientes;
+          clienteNumeroCadastro = existingCli.numero_cadastro;
+          clienteNome = existingCli.nomeCliente;
+        } else {
+          clientesId = 0;
+        }
+      }
+
+      if (clientesId <= 0) {
+        if (clienteNome.length < 2) {
+          throw new Error('Informe o nome completo do cliente antes de aprovar o orçamento.');
+        }
+        const seqRow = db
+          .prepare('SELECT ultimo_numero FROM clientes_sequencia WHERE id = 1')
+          .get() as { ultimo_numero: number } | undefined;
+        const maxCli = db
+          .prepare('SELECT COALESCE(MAX(numero_cadastro), 0) AS mx FROM clientes')
+          .get() as { mx: number };
+        const nextCliNum = Math.max(seqRow?.ultimo_numero ?? 0, maxCli.mx) + 1;
+        db.prepare('UPDATE clientes_sequencia SET ultimo_numero = ? WHERE id = 1').run(nextCliNum);
+
+        const cliRes = db
+          .prepare(`
+            INSERT INTO clientes (
+              numero_cadastro, nomeCliente, placa, veiculo, documento, telefone, celular,
+              email, dataCadastro, fornecedor, observacoes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '0', ?)
+          `)
+          .run(
+            nextCliNum,
+            clienteNome.slice(0, 255),
+            orc.veiculo_placa.slice(0, 10),
+            orc.veiculo_modelo.slice(0, 30),
+            orc.cliente_documento.slice(0, 20),
+            orc.cliente_telefone.slice(0, 20),
+            orc.cliente_telefone.slice(0, 20),
+            orc.cliente_email.slice(0, 100),
+            today,
+            `Cadastrado automaticamente via aprovação do Orçamento #${String(orc.numero_orcamento).padStart(2, '0')}`
+          );
+        clientesId = Number(cliRes.lastInsertRowid);
+        clienteNumeroCadastro = nextCliNum;
+        clientCreated = true;
+      }
+
+      // 2. Resolve or create Vehicle
+      let idCarros = orc.idCarros ?? 0;
+      let vehicleCreated = false;
+
+      if (idCarros > 0) {
+        const existingCar = db
+          .prepare('SELECT idCarros, idClientes FROM carros WHERE idCarros = ?')
+          .get(idCarros) as { idCarros: number; idClientes: number } | undefined;
+        if (!existingCar || existingCar.idClientes !== clientesId) {
+          idCarros = 0;
+        }
+      }
+
+      const vModelo = orc.veiculo_modelo.trim();
+      const vPlaca = orc.veiculo_placa.trim().toUpperCase();
+      const vPlacaClean = vPlaca.replace(/[^A-Z0-9]/g, '');
+
+      if (idCarros <= 0 && (vModelo || vPlaca)) {
+        if (vPlacaClean) {
+          const dupCar = db
+            .prepare("SELECT idCarros, idClientes FROM carros WHERE UPPER(REPLACE(placa, '-', '')) = ? LIMIT 1")
+            .get(vPlacaClean) as { idCarros: number; idClientes: number } | undefined;
+          if (dupCar) {
+            if (dupCar.idClientes === clientesId) {
+              idCarros = dupCar.idCarros;
+            } else {
+              throw new Error(
+                `A placa ${vPlaca} já pertence a outro cliente cadastrado. Selecione o veículo correto ou ajuste a placa.`
+              );
+            }
+          }
+        }
+
+        if (idCarros <= 0) {
+          const carRes = db
+            .prepare(`
+              INSERT INTO carros (
+                idClientes, nome_cliente, carro, placa, montadora, anoFabricacao, anoModelo,
+                cor, tipo, chassi, municipio, uf, status, dataCadastro, dataAlteracao, bancoCouro, foto
+              ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', '', '', 'Ativo', ?, ?, ?, '')
+            `)
+            .run(
+              clientesId,
+              clienteNome,
+              (vModelo || 'Veículo').slice(0, 255),
+              vPlaca.slice(0, 10),
+              orc.veiculo_montadora.slice(0, 255),
+              orc.veiculo_ano.slice(0, 4),
+              orc.veiculo_cor.slice(0, 50),
+              (orc.veiculo_tipo || 'Carro').slice(0, 20),
+              now,
+              now,
+              orc.veiculo_banco_couro === 'Sim' ? 'Sim' : 'Não'
+            );
+          idCarros = Number(carRes.lastInsertRowid);
+          vehicleCreated = true;
+        }
+      }
+
+      // 3. Resolve Services into SQL `servicos` table
+      const resolvedServices: Array<{
+        servicos_id: number;
+        servico: string;
+        quantidade: number;
+        preco: number;
+        subTotal: number;
+      }> = [];
+
+      for (const item of orc.servicos) {
+        const srvName = cleanStr(item.nome, 255);
+        if (!srvName) continue;
+        let servicosId = item.servicos_id && item.servicos_id > 0 ? item.servicos_id : 0;
+
+        if (servicosId > 0) {
+          const existsSrv = db
+            .prepare('SELECT idServicos FROM servicos WHERE idServicos = ?')
+            .get(servicosId) as { idServicos: number } | undefined;
+          if (!existsSrv) servicosId = 0;
+        }
+
+        if (servicosId <= 0) {
+          const byName = db
+            .prepare('SELECT idServicos FROM servicos WHERE LOWER(TRIM(nome)) = LOWER(TRIM(?)) LIMIT 1')
+            .get(srvName) as { idServicos: number } | undefined;
+          if (byName) {
+            servicosId = byName.idServicos;
+          } else {
+            const unitForCatalog = Number(
+              (orc.forma_pgto_prevista === 'pix' ? item.precoPix : item.precoCartao).toFixed(2)
+            );
+            const srvIns = db
+              .prepare(`
+                INSERT INTO servicos (nome, descricao, preco, manutencao_obrigatoria, intervalos_meses, tags)
+                VALUES (?, '', ?, 0, '', ?)
+              `)
+              .run(srvName, Math.max(0, unitForCatalog), item.category || 'Orçamento');
+            servicosId = Number(srvIns.lastInsertRowid);
+          }
+        }
+
+        const quantidade = Math.max(1, safeNum(item.quantidade, 1));
+        const unitPrice = Math.max(
+          0,
+          Number(
+            (orc.forma_pgto_prevista === 'pix' ? item.precoPix : item.precoCartao).toFixed(2)
+          )
+        );
+        const subTotal = Number((quantidade * unitPrice).toFixed(2));
+        resolvedServices.push({
+          servicos_id: servicosId,
+          servico: srvName,
+          quantidade,
+          preco: unitPrice,
+          subTotal,
+        });
+      }
+
+      // 4. Optional Automatic Schedule reservation (`agendamentos`)
+      const orcCode = `ORC-${String(orc.numero_orcamento).padStart(2, '0')}`;
+      let agendamentoId: number | null = orc.agendamento_id ?? null;
+      if (!agendamentoId && scheduledDate && resolvedServices.length > 0) {
+        const range = addMinutesDateTime(scheduledDate, scheduledTime || '09:00', 60);
+        if (range) {
+          const agRes = db
+            .prepare(`
+              INSERT INTO agendamentos (
+                cliente_id, servico_id, carro_id, data_hora_inicio, data_hora_fim,
+                status, observacoes, criado_em, atualizado_em
+              ) VALUES (?, ?, ?, ?, ?, 'confirmado', ?, ?, ?)
+            `)
+            .run(
+              clientesId,
+              resolvedServices[0].servicos_id,
+              idCarros > 0 ? idCarros : null,
+              range.inicio,
+              range.fim,
+              `Reserva automática via aprovação do ${orcCode}${options?.viaPublico ? ' (pelo cliente)' : ''}`,
+              now,
+              now
+            );
+          agendamentoId = Number(agRes.lastInsertRowid);
+        }
+      }
+
+      // 5. Create Service Order (`os` + `servicos_os` + automatic `produtos_os` stock consumption)
+      const osSeqRow = db
+        .prepare('SELECT ultimo_numero FROM os_sequencia WHERE id = 1')
+        .get() as { ultimo_numero: number } | undefined;
+      const maxExistingOs = db
+        .prepare('SELECT COALESCE(MAX(numero_os), 0) AS mx FROM os')
+        .get() as { mx: number };
+      const nextNumeroOs = Math.max(osSeqRow?.ultimo_numero ?? 0, maxExistingOs.mx) + 1;
+      db.prepare('UPDATE os_sequencia SET ultimo_numero = ? WHERE id = 1').run(nextNumeroOs);
+
+      const grossItems = resolvedServices.reduce((s, x) => s + x.subTotal, 0);
+      const finalTotal = Math.max(0, Number(orc.valor_total.toFixed(2)));
+      const discountDiff =
+        grossItems > finalTotal ? Number((grossItems - finalTotal).toFixed(2)) : 0;
+
+      const osObsLines = [
+        `Gerada a partir do ${orcCode} (aprovado${options?.viaPublico ? ' online pelo cliente' : ''} em ${today.split('-').reverse().join('/')}).`,
+        orc.forma_pgto_prevista
+          ? `Forma prevista: ${orc.forma_pgto_prevista.toUpperCase()}${
+              orc.forma_pgto_prevista === 'credito' && orc.parcelas > 1
+                ? ` (${orc.parcelas}x)`
+                : ''
+            }`
+          : '',
+        clientComment ? `Obs. cliente: ${clientComment}` : '',
+        orc.observacoes.trim(),
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const vehicleDesc = [orc.veiculo_montadora, vModelo, orc.veiculo_cor, vPlaca]
+        .filter(Boolean)
+        .join(' · ');
+
+      const osRes = db
+        .prepare(`
+          INSERT INTO os (
+            numero_os, agendamento_id, dataInicial, dataFinal, garantia, descricaoProduto, defeito,
+            status, observacoes, laudoTecnico, valorTotal, clientes_id, lancamento,
+            faturado, desconto, valor_desconto, tipo_desconto, idCarros,
+            quantidade_meses, banco_couro, proxima_data_manutencao
+          ) VALUES (?, ?, ?, NULL, '', ?, ?, ?, ?, '', ?, ?, NULL, 0, ?, ?, ?, ?, NULL, ?, NULL)
+        `)
+        .run(
+          nextNumeroOs,
+          agendamentoId,
+          scheduledDate || today,
+          vehicleDesc,
+          orc.vistoria_notas,
+          osStatus,
+          osObsLines,
+          finalTotal,
+          clientesId,
+          discountDiff,
+          discountDiff > 0 ? finalTotal : 0,
+          discountDiff > 0 ? 'real' : '',
+          idCarros,
+          orc.veiculo_banco_couro === 'Sim' ? 1 : 0
+        );
+
+      const newOsId = Number(osRes.lastInsertRowid);
+
+      const insSrv = db.prepare(`
+        INSERT INTO servicos_os (servico, quantidade, preco, os_id, servicos_id, subTotal, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const s of resolvedServices) {
+        insSrv.run(s.servico, s.quantidade, s.preco, newOsId, s.servicos_id, s.subTotal, today);
+      }
+
+      this.consumeServiceProductsForOs(db, newOsId, resolvedServices, []);
+
+      // 6. Update quote status and references
+      db.prepare(`
+        UPDATE orcamentos
+        SET status = 'aprovado',
+            aprovado_em = ?,
+            clientes_id = ?,
+            idCarros = ?,
+            os_id = ?,
+            numero_os = ?,
+            agendamento_id = ?,
+            data_prevista = COALESCE(?, data_prevista),
+            hora_prevista = COALESCE(?, hora_prevista),
+            cliente_aprovou_em = ?,
+            cliente_ajuste_em = NULL,
+            cliente_comentario = ?,
+            atualizado_em = ?
+        WHERE idOrcamento = ?
+      `).run(
+        now,
+        clientesId,
+        idCarros || null,
+        newOsId,
+        nextNumeroOs,
+        agendamentoId,
+        scheduledDate,
+        scheduledTime,
+        options?.viaPublico ? now : orc.cliente_aprovou_em,
+        clientComment,
+        now,
+        idOrcamento
+      );
+
+      db.exec('COMMIT;');
+      return {
+        ok: true,
+        idOrcamento,
+        idOs: newOsId,
+        numero_os: nextNumeroOs,
+        idClientes: clientesId,
+        clienteNumeroCadastro,
+        idCarros: idCarros || null,
+        agendamento_id: agendamentoId,
+        clientCreated,
+        vehicleCreated,
+        orcamento: this.getOrcamento(idOrcamento)!,
+      };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public deleteOrcamento(idOrcamento: number) {
+    const db = this.getDb();
+    const cur = db
+      .prepare('SELECT idOrcamento, status, os_id, numero_os FROM orcamentos WHERE idOrcamento = ?')
+      .get(idOrcamento) as
+      | { idOrcamento: number; status: string; os_id: number | null; numero_os: number | null }
+      | undefined;
+    if (!cur) return { ok: false, error: 'Orçamento não encontrado.' };
+
+    if (cur.status === 'aprovado' && cur.os_id) {
+      const osExists = db.prepare('SELECT 1 FROM os WHERE idOs = ?').get(cur.os_id);
+      if (osExists) {
+        const osCode = `OS ${String(cur.numero_os ?? cur.os_id).padStart(2, '0')}`;
+        return {
+          ok: false,
+          error: `Não é possível excluir: orçamento aprovado e vinculado à ${osCode}.`,
+        };
+      }
+    }
+
+    db.prepare('DELETE FROM orcamentos WHERE idOrcamento = ?').run(idOrcamento);
+    return { ok: true };
+  }
+
+  /* ========================= LINK PÚBLICO DE ORÇAMENTO ========================= */
+  private sanitizePublicOrcamento(orc: ReturnType<StarStudioModules['mapOrcamentoRow']>) {
+    const emit = this.getEmitente();
+    return {
+      orcamento: {
+        numero_orcamento: orc.numero_orcamento,
+        public_token: orc.public_token,
+        status: orc.status,
+        cliente_nome: orc.cliente_nome,
+        veiculo_modelo: orc.veiculo_modelo,
+        veiculo_montadora: orc.veiculo_montadora,
+        veiculo_placa: orc.veiculo_placa,
+        veiculo_cor: orc.veiculo_cor,
+        veiculo_ano: orc.veiculo_ano,
+        veiculo_tipo: orc.veiculo_tipo,
+        data_emissao: orc.data_emissao,
+        validade_dias: orc.validade_dias,
+        data_validade: orc.data_validade,
+        data_prevista: orc.data_prevista,
+        hora_prevista: orc.hora_prevista,
+        servicos: orc.servicos.map((s) => ({
+          nome: s.nome,
+          category: s.category || 'Serviço',
+          quantidade: s.quantidade,
+          precoCartao: s.precoCartao,
+          precoPix: s.precoPix,
+        })),
+        forma_pgto_prevista: orc.forma_pgto_prevista,
+        parcelas: orc.parcelas,
+        desconto: orc.desconto,
+        tipo_desconto: orc.tipo_desconto,
+        valor_cartao: orc.valor_cartao,
+        valor_pix: orc.valor_pix,
+        valor_total: orc.valor_total,
+        vistoria_tags: orc.vistoria_tags,
+        vistoria_notas: orc.vistoria_notas,
+        vistoria_marks: orc.vistoria_marks,
+        numero_os: orc.numero_os,
+        agendamento_id: orc.agendamento_id,
+        aprovado_em: orc.aprovado_em,
+        recusado_em: orc.recusado_em,
+        motivo_recusa: orc.motivo_recusa,
+        cliente_aprovou_em: orc.cliente_aprovou_em,
+        cliente_ajuste_em: orc.cliente_ajuste_em,
+        cliente_comentario: orc.cliente_comentario,
+      },
+      emitente: {
+        nome_fantasia: emit.nome_fantasia || 'STAR STUDIO CAR',
+        responsavel: emit.responsavel || 'Luis',
+        telefone: emit.telefone,
+        whatsapp: emit.whatsapp,
+        rua: emit.rua,
+        numero: emit.numero,
+        bairro: emit.bairro,
+        cidade: emit.cidade,
+        uf: emit.uf,
+        cep: emit.cep,
+        instagram: emit.instagram,
+        maps_url: emit.maps_url,
+        url_logo: emit.url_logo,
+      },
+    };
+  }
+
+  public getPublicOrcamentoByToken(rawToken: string) {
+    const token = String(rawToken || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(token)) return null;
+    const db = this.getDb();
+    const row = db
+      .prepare(`
+        SELECT
+          q.*,
+          c.numero_cadastro AS cliNumeroCadastro,
+          c.nomeCliente AS cliNomeAtual,
+          car.carro AS carModelo,
+          car.montadora AS carMontadora,
+          car.placa AS carPlaca,
+          car.cor AS carCor,
+          car.anoModelo AS carAno,
+          car.tipo AS carTipo,
+          car.bancoCouro AS carCouro,
+          o.status AS osStatus
+        FROM orcamentos q
+        LEFT JOIN clientes c ON c.idClientes = q.clientes_id
+        LEFT JOIN carros car ON car.idCarros = q.idCarros
+        LEFT JOIN os o ON o.idOs = q.os_id
+        WHERE q.public_token = ?
+        LIMIT 1
+      `)
+      .get(token) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return this.sanitizePublicOrcamento(this.mapOrcamentoRow(row));
+  }
+
+  public respondPublicOrcamento(rawToken: string, input: Record<string, unknown>) {
+    const token = String(rawToken || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(token)) {
+      throw new Error('Link de orçamento inválido.');
+    }
+    const db = this.getDb();
+    const row = db
+      .prepare('SELECT idOrcamento, status, os_id FROM orcamentos WHERE public_token = ? LIMIT 1')
+      .get(token) as { idOrcamento: number; status: string; os_id: number | null } | undefined;
+    if (!row) throw new Error('Orçamento não encontrado ou link inválido.');
+    if (row.status === 'aprovado' && row.os_id) {
+      throw new Error('Este orçamento já foi aprovado e convertido em Ordem de Serviço.');
+    }
+
+    const acao = cleanStr(input.acao, 20).toLowerCase();
+    const comentario = cleanMultiline(input.comentario, 500);
+    const dataPrevista = safeDate(input.data_prevista) || undefined;
+    const rawHora = cleanStr(input.hora_prevista, 5);
+    const horaPrevista = /^\d{2}:\d{2}$/.test(rawHora) ? rawHora : undefined;
+    const now = nowDateTimeSQL();
+
+    if (acao === 'aprovar') {
+      const approved = this.aprovarOrcamento(row.idOrcamento, {
+        osStatus: 'Aberto',
+        data_prevista: dataPrevista,
+        hora_prevista: horaPrevista,
+        viaPublico: true,
+        comentarioCliente: comentario,
+      });
+      return {
+        ok: true,
+        acao: 'aprovar' as const,
+        numero_os: approved.numero_os,
+        agendamentoCriado: Boolean(approved.agendamento_id),
+        ...this.getPublicOrcamentoByToken(token)!,
+      };
+    }
+
+    if (acao === 'ajuste') {
+      if (!comentario) {
+        throw new Error('Descreva o ajuste desejado para que a equipe possa responder.');
+      }
+      db.prepare(`
+        UPDATE orcamentos
+        SET status = 'pendente',
+            data_prevista = COALESCE(?, data_prevista),
+            hora_prevista = COALESCE(?, hora_prevista),
+            cliente_ajuste_em = ?,
+            cliente_comentario = ?,
+            atualizado_em = ?
+        WHERE idOrcamento = ?
+      `).run(dataPrevista ?? null, horaPrevista ?? null, now, comentario, now, row.idOrcamento);
+      return {
+        ok: true,
+        acao: 'ajuste' as const,
+        ...this.getPublicOrcamentoByToken(token)!,
+      };
+    }
+
+    if (acao === 'recusar') {
+      db.prepare(`
+        UPDATE orcamentos
+        SET status = 'recusado',
+            recusado_em = ?,
+            motivo_recusa = ?,
+            cliente_ajuste_em = NULL,
+            cliente_comentario = ?,
+            atualizado_em = ?
+        WHERE idOrcamento = ?
+      `).run(now, comentario || 'Recusado pelo cliente via link', comentario, now, row.idOrcamento);
+      return {
+        ok: true,
+        acao: 'recusar' as const,
+        ...this.getPublicOrcamentoByToken(token)!,
+      };
+    }
+
+    throw new Error('Ação inválida.');
+  }
+
+  /* ========================= RECEITAS DE INSUMOS POR SERVIÇO ========================= */
+  public listServicesWithRecipes() {
+    const db = this.getDb();
+    const srvRows = db
+      .prepare(`
+        SELECT
+          s.*,
+          (SELECT COUNT(*) FROM servicos_os so WHERE so.servicos_id = s.idServicos) AS osCount
+        FROM servicos s
+        ORDER BY s.nome COLLATE NOCASE ASC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const recipeRows = db
+      .prepare(`
+        SELECT
+          sp.id, sp.servicos_id, sp.produtos_id, sp.quantidade,
+          p.descricao, p.unidade, p.precoCompra, p.precoVenda, p.estoque
+        FROM servico_produtos sp
+        INNER JOIN produtos p ON p.idProdutos = sp.produtos_id
+        ORDER BY p.descricao COLLATE NOCASE ASC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const bySrv = new Map<
+      number,
+      Array<{
+        id: number;
+        produtos_id: number;
+        descricao: string;
+        unidade: string;
+        quantidade: number;
+        precoCompra: number;
+        precoVenda: number;
+        estoque: number;
+        custoLinha: number;
+      }>
+    >();
+
+    for (const rr of recipeRows) {
+      const sid = Number(rr.servicos_id);
+      const qty = Math.max(0.01, Number(rr.quantidade ?? 1));
+      const pCompra = Number(rr.precoCompra ?? 0);
+      const pVenda = Number(rr.precoVenda ?? 0);
+      const unitCost = pCompra > 0 ? pCompra : pVenda;
+      const list = bySrv.get(sid) ?? [];
+      list.push({
+        id: Number(rr.id),
+        produtos_id: Number(rr.produtos_id),
+        descricao: String(rr.descricao ?? ''),
+        unidade: String(rr.unidade || 'UNID'),
+        quantidade: qty,
+        precoCompra: pCompra,
+        precoVenda: pVenda,
+        estoque: Math.trunc(Number(rr.estoque ?? 0)),
+        custoLinha: Number((unitCost * qty).toFixed(2)),
+      });
+      bySrv.set(sid, list);
+    }
+
+    return srvRows.map((s) => {
+      const sid = Number(s.idServicos);
+      const insumos = bySrv.get(sid) ?? [];
+      const custoInsumos = Number(insumos.reduce((acc, x) => acc + x.custoLinha, 0).toFixed(2));
+      const preco = Number(s.preco ?? 0);
+      return {
+        idServicos: sid,
+        nome: String(s.nome ?? ''),
+        descricao: String(s.descricao ?? ''),
+        preco,
+        manutencao_obrigatoria: Number(s.manutencao_obrigatoria ?? 0) === 1,
+        intervalos_meses: String(s.intervalos_meses ?? ''),
+        tags: String(s.tags ?? ''),
+        osCount: Number(s.osCount ?? 0),
+        insumos,
+        custoInsumos,
+        margemEstimada: Number((preco - custoInsumos).toFixed(2)),
+      };
+    });
+  }
+
+  public createSqlService(input: Record<string, unknown>) {
+    const db = this.getDb();
+    const nome = cleanStr(input.nome, 255);
+    if (nome.length < 2) throw new Error('Informe o nome do serviço.');
+    const preco = Math.max(0, Number(safeNum(input.preco, 0).toFixed(2)));
+    const manut = input.manutencao_obrigatoria === true ? 1 : 0;
+    const intervalos = cleanStr(input.intervalos_meses, 120);
+    const descricao = cleanMultiline(input.descricao, 1000);
+    const tags = cleanStr(input.tags, 120);
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const res = db
+        .prepare(`
+          INSERT INTO servicos (nome, descricao, preco, manutencao_obrigatoria, intervalos_meses, tags)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        .run(nome, descricao, preco, manut, intervalos, tags);
+      const newId = Number(res.lastInsertRowid);
+      if (Array.isArray(input.insumos)) {
+        const insSp = db.prepare(
+          'INSERT OR REPLACE INTO servico_produtos (servicos_id, produtos_id, quantidade) VALUES (?, ?, ?)'
+        );
+        for (const item of input.insumos) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const pid = Math.trunc(safeNum(rec.produtos_id, 0));
+          const qty = Math.max(0.01, Number(safeNum(rec.quantidade, 1).toFixed(2)));
+          if (pid > 0 && db.prepare('SELECT 1 FROM produtos WHERE idProdutos = ?').get(pid)) {
+            insSp.run(newId, pid, qty);
+          }
+        }
+      }
+      db.exec('COMMIT;');
+      return { ok: true, idServicos: newId };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public updateSqlServiceRecipe(idServicos: number, input: Record<string, unknown>) {
+    const db = this.getDb();
+    const cur = db
+      .prepare('SELECT idServicos, nome, descricao, preco, manutencao_obrigatoria, intervalos_meses, tags FROM servicos WHERE idServicos = ?')
+      .get(idServicos) as Record<string, unknown> | undefined;
+    if (!cur) throw new Error('Serviço não encontrado no banco.');
+
+    const nome = cleanStr(input.nome ?? cur.nome, 255);
+    if (nome.length < 2) throw new Error('Informe o nome do serviço.');
+    const descricao =
+      input.descricao !== undefined ? cleanMultiline(input.descricao, 1000) : String(cur.descricao ?? '');
+    const preco =
+      input.preco !== undefined
+        ? Math.max(0, Number(safeNum(input.preco, 0).toFixed(2)))
+        : Number(cur.preco ?? 0);
+    const manut =
+      input.manutencao_obrigatoria !== undefined
+        ? input.manutencao_obrigatoria === true
+          ? 1
+          : 0
+        : Number(cur.manutencao_obrigatoria ?? 0);
+    const intervalos =
+      input.intervalos_meses !== undefined
+        ? cleanStr(input.intervalos_meses, 120)
+        : String(cur.intervalos_meses ?? '');
+    const tags = input.tags !== undefined ? cleanStr(input.tags, 120) : String(cur.tags ?? '');
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE servicos
+        SET nome = ?, descricao = ?, preco = ?, manutencao_obrigatoria = ?, intervalos_meses = ?, tags = ?
+        WHERE idServicos = ?
+      `).run(nome, descricao, preco, manut, intervalos, tags, idServicos);
+
+      if (Array.isArray(input.insumos)) {
+        db.prepare('DELETE FROM servico_produtos WHERE servicos_id = ?').run(idServicos);
+        const insSp = db.prepare(
+          'INSERT OR REPLACE INTO servico_produtos (servicos_id, produtos_id, quantidade) VALUES (?, ?, ?)'
+        );
+        for (const item of input.insumos) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const pid = Math.trunc(safeNum(rec.produtos_id, 0));
+          const qty = Math.max(0.01, Number(safeNum(rec.quantidade, 1).toFixed(2)));
+          if (pid > 0 && db.prepare('SELECT 1 FROM produtos WHERE idProdutos = ?').get(pid)) {
+            insSp.run(idServicos, pid, qty);
+          }
+        }
+      }
+      db.exec('COMMIT;');
+      return { ok: true };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  /* ========================= HISTÓRICO RÁPIDO DO VEÍCULO ========================= */
+  public getVehicleHistory(params: { idCarros?: number; placa?: string }) {
+    const db = this.getDb();
+    let car: Record<string, unknown> | undefined;
+
+    if (params.idCarros && params.idCarros > 0) {
+      car = db
+        .prepare(`
+          SELECT car.*, c.numero_cadastro, c.nomeCliente AS cliNome
+          FROM carros car
+          LEFT JOIN clientes c ON c.idClientes = car.idClientes
+          WHERE car.idCarros = ?
+        `)
+        .get(params.idCarros) as Record<string, unknown> | undefined;
+    } else if (params.placa) {
+      const cleanPlate = params.placa.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleanPlate.length >= 4) {
+        car = db
+          .prepare(`
+            SELECT car.*, c.numero_cadastro, c.nomeCliente AS cliNome
+            FROM carros car
+            LEFT JOIN clientes c ON c.idClientes = car.idClientes
+            WHERE UPPER(REPLACE(car.placa, '-', '')) = ?
+            LIMIT 1
+          `)
+          .get(cleanPlate) as Record<string, unknown> | undefined;
+      }
+    }
+
+    if (!car) return null;
+
+    const idCarros = Number(car.idCarros);
+    const idClientes = Number(car.idClientes);
+    const placaClean = String(car.placa ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    const osRows = db
+      .prepare(`
+        SELECT o.idOs, o.numero_os, o.dataInicial, o.status, o.faturado, o.valorTotal,
+               o.defeito, o.observacoes, o.proxima_data_manutencao, o.banco_couro
+        FROM os o
+        WHERE o.idCarros = ?
+        ORDER BY COALESCE(o.dataInicial, '0000-00-00') DESC, o.numero_os DESC, o.idOs DESC
+        LIMIT 6
+      `)
+      .all(idCarros) as Array<Record<string, unknown>>;
+
+    const srvStmt = db.prepare(`
+      SELECT COALESCE(NULLIF(TRIM(so.servico), ''), s.nome, 'Serviço #' || so.servicos_id) AS nome
+      FROM servicos_os so
+      LEFT JOIN servicos s ON s.idServicos = so.servicos_id
+      WHERE so.os_id = ?
+      ORDER BY so.idServicos_os ASC
+    `);
+
+    const orders = osRows.map((o) => {
+      const idOs = Number(o.idOs);
+      const srvList = (srvStmt.all(idOs) as Array<{ nome: string }>).map((x) => x.nome);
+      return {
+        idOs,
+        numero_os: Number(o.numero_os ?? idOs),
+        dataInicial: o.dataInicial ? String(o.dataInicial) : null,
+        status: String(o.status || 'Aberto'),
+        faturado: Number(o.faturado) === 1,
+        valorTotal: Number(o.valorTotal ?? 0),
+        defeito: String(o.defeito ?? ''),
+        observacoes: String(o.observacoes ?? ''),
+        proximaDataManutencao: o.proxima_data_manutencao ? String(o.proxima_data_manutencao) : null,
+        servicosResumo: srvList,
+      };
+    });
+
+    const pendingQuotes = db
+      .prepare(`
+        SELECT idOrcamento, numero_orcamento, data_validade, valor_total
+        FROM orcamentos
+        WHERE LOWER(status) = 'pendente'
+          AND (idCarros = ? OR (? <> '' AND UPPER(REPLACE(veiculo_placa, '-', '')) = ?))
+        ORDER BY numero_orcamento DESC
+        LIMIT 3
+      `)
+      .all(idCarros, placaClean, placaClean) as Array<Record<string, unknown>>;
+
+    const alerts: Array<{ level: 'warning' | 'info' | 'danger'; title: string; detail: string }> = [];
+    if (String(car.bancoCouro || '').toLowerCase() === 'sim') {
+      alerts.push({
+        level: 'info',
+        title: 'Veículo com Banco de Couro',
+        detail: 'Incluir cuidado/hidratação específica para couro na higienização.',
+      });
+    }
+
+    const latestOrder = orders[0];
+    if (latestOrder?.proximaDataManutencao) {
+      const dMaint = diffDaysFromToday(latestOrder.proximaDataManutencao);
+      if (dMaint !== null && dMaint < 0) {
+        alerts.push({
+          level: 'danger',
+          title: `Manutenção vencida há ${Math.abs(dMaint)} dia(s)`,
+          detail: `Prevista na OS ${String(latestOrder.numero_os).padStart(2, '0')} para ${latestOrder.proximaDataManutencao.split('-').reverse().join('/')}.`,
+        });
+      } else if (dMaint !== null && dMaint <= 20) {
+        alerts.push({
+          level: 'warning',
+          title: `Manutenção programada próxima (${dMaint} dia(s))`,
+          detail: `Data prevista: ${latestOrder.proximaDataManutencao.split('-').reverse().join('/')}.`,
+        });
+      }
+    }
+
+    if (latestOrder?.dataInicial) {
+      const dSince = -(diffDaysFromToday(latestOrder.dataInicial) ?? 0);
+      if (dSince >= 90) {
+        alerts.push({
+          level: 'warning',
+          title: `Último serviço há ${dSince} dias`,
+          detail: `Última visita registrada em ${latestOrder.dataInicial.split('-').reverse().join('/')} (${latestOrder.servicosResumo.slice(0, 2).join(', ') || 'OS ' + latestOrder.numero_os}).`,
+        });
+      }
+    }
+
+    for (const pq of pendingQuotes) {
+      alerts.push({
+        level: 'info',
+        title: `Orçamento ORC-${String(pq.numero_orcamento).padStart(2, '0')} em aberto`,
+        detail: pq.data_validade
+          ? `Válido até ${String(pq.data_validade).split('-').reverse().join('/')}.`
+          : 'Aguardando retorno do cliente.',
+      });
+    }
+
+    return {
+      vehicle: {
+        idCarros,
+        idClientes,
+        clienteNumeroCadastro: car.numero_cadastro !== null ? Number(car.numero_cadastro) : null,
+        clienteNome: String(car.cliNome || car.nome_cliente || ''),
+        carro: String(car.carro ?? ''),
+        montadora: String(car.montadora ?? ''),
+        placa: String(car.placa ?? ''),
+        cor: String(car.cor ?? ''),
+        anoModelo: String(car.anoModelo ?? ''),
+        tipo: String(car.tipo ?? 'Carro'),
+        bancoCouro: String(car.bancoCouro || 'Não'),
+      },
+      alerts,
+      orders,
+      totalOsCount: orders.length,
+    };
+  }
+
+  /* ========================= CONFIGURAÇÕES COMPARTILHADAS (APP + DESKTOP) ========================= */
+  public getAppSettings(): { settings: Record<string, unknown> | null; updatedAt: string | null } {
+    const db = this.getDb();
+    const row = db
+      .prepare("SELECT value_json, updated_at FROM app_config WHERE key = 'studio_settings' LIMIT 1")
+      .get() as { value_json: string; updated_at: string | null } | undefined;
+    if (!row) return { settings: null, updatedAt: null };
+    try {
+      const parsed = JSON.parse(row.value_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return {
+          settings: parsed as Record<string, unknown>,
+          updatedAt: row.updated_at ? String(row.updated_at) : null,
+        };
+      }
+    } catch {
+      // Ignore malformed config JSON
+    }
+    return { settings: null, updatedAt: null };
+  }
+
+  public saveAppSettings(input: Record<string, unknown>) {
+    const db = this.getDb();
+    const current = this.getAppSettings().settings ?? {};
+    const next: Record<string, unknown> = { ...current };
+
+    const strFields: Array<[string, number]> = [
+      ['studioName', 120],
+      ['studioLegalName', 160],
+      ['studioCnpj', 24],
+      ['studioPhone', 40],
+      ['studioWhatsapp', 40],
+      ['studioEmail', 120],
+      ['studioInstagram', 120],
+      ['addressStreet', 180],
+      ['addressNumber', 24],
+      ['addressComplement', 100],
+      ['addressNeighborhood', 100],
+      ['addressCity', 100],
+      ['addressState', 10],
+      ['addressZip', 20],
+      ['mapsUrl', 500],
+      ['pixKey', 140],
+      ['pixCity', 30],
+      ['welcomeMessage', 500],
+      ['closingMessage', 500],
+      ['cardRateInfo', 200],
+    ];
+    for (const [k, maxLen] of strFields) {
+      if (k in input && typeof input[k] === 'string') {
+        next[k] = cleanStr(input[k], maxLen);
+      }
+    }
+
+    if ('pixKeyType' in input && typeof input.pixKeyType === 'string') {
+      const t = input.pixKeyType.toLowerCase();
+      if (['celular', 'cpf', 'cnpj', 'email', 'aleatoria'].includes(t)) {
+        next.pixKeyType = t;
+      }
+    }
+    if ('defaultPaymentMethod' in input && typeof input.defaultPaymentMethod === 'string') {
+      const m = input.defaultPaymentMethod.toLowerCase();
+      if (['pix', 'credito', 'debito', 'dinheiro'].includes(m)) {
+        next.defaultPaymentMethod = m;
+      }
+    }
+    if ('includePixKeyInMessage' in input && typeof input.includePixKeyInMessage === 'boolean') {
+      next.includePixKeyInMessage = input.includePixKeyInMessage;
+    }
+    if ('defaultInstallments' in input) {
+      const inst = Math.round(safeNum(input.defaultInstallments, 5));
+      next.defaultInstallments = Math.max(1, Math.min(12, inst));
+    }
+    if ('defaultQuoteValidityDays' in input) {
+      const val = Math.round(safeNum(input.defaultQuoteValidityDays, 7));
+      next.defaultQuoteValidityDays = Math.max(1, Math.min(365, val));
+    }
+    if ('logoDataUrl' in input && typeof input.logoDataUrl === 'string') {
+      const v = input.logoDataUrl.trim();
+      if (
+        v === '' ||
+        (v.length <= 650_000 && /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,/i.test(v))
+      ) {
+        next.logoDataUrl = v;
+      }
+    }
+    for (const arrField of ['warrantyOptions', 'serviceNotePresets', 'inspectionTagOptions']) {
+      if (arrField in input && Array.isArray(input[arrField])) {
+        next[arrField] = (input[arrField] as unknown[])
+          .map((item) => cleanStr(item, 120))
+          .filter(Boolean)
+          .slice(0, 30);
+      }
+    }
+
+    const now = nowDateTimeSQL();
+    db.prepare(`
+      INSERT INTO app_config (key, value_json, updated_at)
+      VALUES ('studio_settings', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+    `).run(JSON.stringify(next), now);
+
+    return { ok: true, settings: next, updatedAt: now };
+  }
+
+  /* ========================= RELATÓRIO MEI (RECEITAS BRUTAS) ========================= */
+  public getMeiReport(params: {
+    startDate?: string;
+    endDate?: string;
+    dateField?: string;
+  }) {
+    const db = this.getDb();
+
+    const isValidCalendarDate = (raw: string | undefined): string | null => {
+      if (!raw) return null;
+      const trimmed = raw.trim().slice(0, 10);
+      const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+        return null;
+      }
+      return trimmed;
+    };
+
+    const now = new Date();
+    const curY = now.getFullYear();
+    const curM = now.getMonth() + 1;
+    const defaultStart = `${curY}-${String(curM).padStart(2, '0')}-01`;
+    const lastDay = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+    const defaultEnd = `${curY}-${String(curM).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+    const startDate = params.startDate ? isValidCalendarDate(params.startDate) : defaultStart;
+    const endDate = params.endDate ? isValidCalendarDate(params.endDate) : defaultEnd;
+    if (!startDate || !endDate) {
+      throw new Error('Informe datas válidas no formato AAAA-MM-DD.');
+    }
+    if (startDate > endDate) {
+      throw new Error('A data inicial não pode ser maior que a data final.');
+    }
+
+    const dateField = params.dateField === 'vencimento' ? 'vencimento' : 'pagamento';
+    const dateExpr =
+      dateField === 'vencimento'
+        ? "SUBSTR(COALESCE(NULLIF(l.data_vencimento, ''), l.data_pagamento), 1, 10)"
+        : "SUBSTR(COALESCE(NULLIF(l.data_pagamento, ''), l.data_vencimento), 1, 10)";
+
+    const emitente = this.getEmitente();
+
+    const rows = db
+      .prepare(`
+        SELECT
+          l.idLancamentos,
+          l.descricao,
+          l.valor,
+          l.desconto,
+          l.valor_desconto,
+          l.tipo_desconto,
+          l.data_vencimento,
+          l.data_pagamento,
+          l.forma_pgto,
+          l.observacoes,
+          l.clientes_id,
+          COALESCE(c.nomeCliente, l.cliente_fornecedor, '') AS clienteNome,
+          c.numero_cadastro AS clienteNumeroCadastro,
+          ${dateExpr} AS dataReferencia
+        FROM lancamentos l
+        LEFT JOIN clientes c ON c.idClientes = l.clientes_id
+        WHERE l.baixado = 1
+          AND LOWER(COALESCE(l.tipo, '')) = 'receita'
+          AND ${dateExpr} >= ?
+          AND ${dateExpr} <= ?
+        ORDER BY ${dateExpr} ASC, l.idLancamentos ASC
+      `)
+      .all(startDate, endDate) as Array<Record<string, unknown>>;
+
+    let totalOs = 0;
+    let totalVendas = 0;
+    let totalIndustria = 0;
+    let totalOutros = 0;
+    let countOs = 0;
+    let countVendas = 0;
+    let countIndustria = 0;
+    let countOutros = 0;
+
+    const items = rows.map((r) => {
+      const valorBruto = Number(r.valor ?? 0);
+      const valorDesconto = Number(r.valor_desconto ?? 0);
+      const valorLiquido = valorDesconto > 0 ? valorDesconto : valorBruto;
+      const descricao = String(r.descricao ?? '');
+      const descLower = normSearch(descricao);
+
+      let categoria: 'servicos' | 'mercadorias' | 'industria' | 'outros' = 'outros';
+      if (descLower.includes('fatura de os') || descLower.includes('ordem de servico')) {
+        categoria = 'servicos';
+        totalOs += valorLiquido;
+        countOs += 1;
+      } else if (
+        descLower.includes('fatura de venda') ||
+        descLower.includes('revenda') ||
+        descLower.includes('venda de produto') ||
+        descLower.includes('mercadoria')
+      ) {
+        categoria = 'mercadorias';
+        totalVendas += valorLiquido;
+        countVendas += 1;
+      } else if (descLower.includes('industrializ')) {
+        categoria = 'industria';
+        totalIndustria += valorLiquido;
+        countIndustria += 1;
+      } else {
+        categoria = 'outros';
+        totalOutros += valorLiquido;
+        countOutros += 1;
+      }
+
+      return {
+        idLancamentos: Number(r.idLancamentos),
+        descricao,
+        categoria,
+        valorBruto: Number(valorBruto.toFixed(2)),
+        valorLiquido: Number(valorLiquido.toFixed(2)),
+        dataReferencia: String(r.dataReferencia ?? ''),
+        dataVencimento: r.data_vencimento ? String(r.data_vencimento) : null,
+        dataPagamento: r.data_pagamento ? String(r.data_pagamento) : null,
+        formaPgto: String(r.forma_pgto ?? ''),
+        clienteNome: String(r.clienteNome ?? ''),
+        clienteNumeroCadastro:
+          r.clienteNumeroCadastro !== null && r.clienteNumeroCadastro !== undefined
+            ? Number(r.clienteNumeroCadastro)
+            : null,
+        observacoes: String(r.observacoes ?? ''),
+      };
+    });
+
+    const targetYear = endDate.slice(0, 4);
+    const annualRows = db
+      .prepare(`
+        SELECT
+          SUBSTR(${dateExpr}, 1, 7) AS ym,
+          COUNT(*) AS qtd,
+          COALESCE(SUM(CASE WHEN l.valor_desconto > 0 THEN l.valor_desconto ELSE l.valor END), 0) AS total
+        FROM lancamentos l
+        WHERE l.baixado = 1
+          AND LOWER(COALESCE(l.tipo, '')) = 'receita'
+          AND SUBSTR(${dateExpr}, 1, 4) = ?
+        GROUP BY ym
+        ORDER BY ym ASC
+      `)
+      .all(targetYear) as Array<{ ym: string; qtd: number; total: number }>;
+
+    const annualTotal = Number(
+      annualRows.reduce((sum, row) => sum + Number(row.total ?? 0), 0).toFixed(2)
+    );
+    const meiAnnualLimit = 81000;
+
+    // Available years in DB so user can inspect previous years (e.g. 2024, 2025, 2026)
+    const yearsRows = db
+      .prepare(`
+        SELECT DISTINCT SUBSTR(${dateExpr}, 1, 4) AS yr
+        FROM lancamentos l
+        WHERE l.baixado = 1
+          AND LOWER(COALESCE(l.tipo, '')) = 'receita'
+          AND LENGTH(${dateExpr}) >= 4
+        ORDER BY yr DESC
+      `)
+      .all() as Array<{ yr: string }>;
+
+    const years = Array.from(
+      new Set([String(curY), ...yearsRows.map((y) => y.yr).filter((yr) => /^\d{4}$/.test(yr))])
+    ).sort((a, b) => b.localeCompare(a));
+
+    return {
+      startDate,
+      endDate,
+      dateField,
+      emitente,
+      summary: {
+        mercadoriasTotal: Number(totalVendas.toFixed(2)),
+        industriaTotal: Number(totalIndustria.toFixed(2)),
+        servicosOsTotal: Number(totalOs.toFixed(2)),
+        outrosTotal: Number(totalOutros.toFixed(2)),
+        totalComOutrosEmServicos: Number((totalVendas + totalIndustria + totalOs + totalOutros).toFixed(2)),
+        totalEstritoMapos: Number((totalVendas + totalIndustria + totalOs).toFixed(2)),
+        countOs,
+        countVendas,
+        countIndustria,
+        countOutros,
+        totalLancamentos: items.length,
+      },
+      annual: {
+        year: targetYear,
+        total: annualTotal,
+        limit: meiAnnualLimit,
+        remaining: Number(Math.max(0, meiAnnualLimit - annualTotal).toFixed(2)),
+        percentUsed: Number(((annualTotal / meiAnnualLimit) * 100).toFixed(1)),
+        months: annualRows.map((r) => ({
+          ym: r.ym,
+          qtd: Number(r.qtd ?? 0),
+          total: Number(Number(r.total ?? 0).toFixed(2)),
+        })),
+      },
+      years,
+      items,
+    };
+  }
+
+  private validateOptionalDateRange(rawStart?: string, rawEnd?: string): {
+    startDate: string | null;
+    endDate: string | null;
+  } {
+    const parseCal = (raw?: string): string | null => {
+      if (!raw || !raw.trim()) return null;
+      const trimmed = raw.trim().slice(0, 10);
+      const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) throw new Error('Informe datas válidas no formato AAAA-MM-DD.');
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) {
+        throw new Error('Data fora do intervalo permitido.');
+      }
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+        throw new Error('Data inválida no calendário.');
+      }
+      return trimmed;
+    };
+    const startDate = parseCal(rawStart);
+    const endDate = parseCal(rawEnd);
+    if (startDate && endDate && startDate > endDate) {
+      throw new Error('A data inicial não pode ser maior que a data final.');
+    }
+    return { startDate, endDate };
+  }
+
+  /* ========================= RELATÓRIO DE CLIENTES ========================= */
+  public getClientesReport(params: {
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    tipoCliente?: string;
+  }) {
+    const db = this.getDb();
+    const { startDate, endDate } = this.validateOptionalDateRange(params.startDate, params.endDate);
+    const q = normSearch(params.search || '');
+    const tipo = (params.tipoCliente || 'todos').trim();
+
+    const rows = db
+      .prepare(`
+        SELECT
+          c.idClientes,
+          c.numero_cadastro,
+          c.nomeCliente,
+          c.documento,
+          c.telefone,
+          c.celular,
+          c.email,
+          c.dataCadastro,
+          c.cidade,
+          c.estado,
+          c.fornecedor,
+          c.veiculo AS veiculoLegado,
+          c.placa AS placaLegado,
+          (
+            SELECT GROUP_CONCAT(TRIM(COALESCE(car.carro, '') || CASE WHEN TRIM(COALESCE(car.placa, '')) <> '' THEN ' (' || car.placa || ')' ELSE '' END), ' · ')
+            FROM carros car
+            WHERE car.idClientes = c.idClientes
+          ) AS veiculosLista,
+          (
+            SELECT COUNT(*) FROM os o WHERE o.clientes_id = c.idClientes AND LOWER(COALESCE(o.status, '')) <> 'cancelado'
+          ) AS osCount,
+          (
+            SELECT COALESCE(SUM(o.valorTotal), 0) FROM os o WHERE o.clientes_id = c.idClientes AND LOWER(COALESCE(o.status, '')) <> 'cancelado'
+          ) AS totalGasto
+        FROM clientes c
+        ORDER BY c.numero_cadastro ASC, c.idClientes ASC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const dataCadastro = r.dataCadastro ? String(r.dataCadastro).slice(0, 10) : null;
+        const isFornecedor = String(r.fornecedor ?? '').trim() === '1';
+        const veiculoResumo =
+          String(r.veiculosLista ?? '').trim() ||
+          [String(r.veiculoLegado ?? '').trim(), String(r.placaLegado ?? '').trim()]
+            .filter(Boolean)
+            .join(' · ');
+        return {
+          idClientes: Number(r.idClientes),
+          numero_cadastro: Number(r.numero_cadastro ?? r.idClientes),
+          nomeCliente: String(r.nomeCliente ?? ''),
+          documento: String(r.documento ?? ''),
+          telefone: String(r.celular || r.telefone || ''),
+          email: String(r.email ?? ''),
+          dataCadastro,
+          cidadeUf: [String(r.cidade ?? '').trim(), String(r.estado ?? '').trim()]
+            .filter(Boolean)
+            .join('/'),
+          tipoCadastro: isFornecedor ? 'Fornecedor' : 'Cliente',
+          isFornecedor,
+          veiculoResumo,
+          osCount: Number(r.osCount ?? 0),
+          totalGasto: Number(Number(r.totalGasto ?? 0).toFixed(2)),
+        };
+      })
+      .filter((it) => {
+        if (tipo === '0' && it.isFornecedor) return false;
+        if (tipo === '1' && !it.isFornecedor) return false;
+        if (startDate && (!it.dataCadastro || it.dataCadastro < startDate)) return false;
+        if (endDate && (!it.dataCadastro || it.dataCadastro > endDate)) return false;
+        if (q) {
+          const hay = normSearch(
+            `${it.numero_cadastro} ${it.nomeCliente} ${it.documento} ${it.telefone} ${it.veiculoResumo} ${it.cidadeUf}`
+          );
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    return {
+      emitente: this.getEmitente(),
+      filters: { startDate, endDate, search: params.search || '', tipoCliente: tipo },
+      summary: {
+        totalRegistros: items.length,
+        totalClientes: items.filter((i) => !i.isFornecedor).length,
+        totalFornecedores: items.filter((i) => i.isFornecedor).length,
+        totalOs: items.reduce((s, i) => s + i.osCount, 0),
+        totalFaturado: Number(items.reduce((s, i) => s + i.totalGasto, 0).toFixed(2)),
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO DE PRODUTOS ========================= */
+  public getProdutosReport(params: {
+    search?: string;
+    precoMin?: number | null;
+    precoMax?: number | null;
+    estoqueMin?: number | null;
+    estoqueMax?: number | null;
+    onlyMinStock?: boolean;
+  }) {
+    const db = this.getDb();
+    const q = normSearch(params.search || '');
+    const rows = db
+      .prepare(`
+        SELECT idProdutos, codDeBarra, descricao, unidade, precoCompra, precoVenda, estoque, estoqueMinimo
+        FROM produtos
+        ORDER BY descricao COLLATE NOCASE ASC, idProdutos ASC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const estoque = Number(r.estoque ?? 0);
+        const estoqueMinimo = Number(r.estoqueMinimo ?? 0);
+        const precoCompra = r.precoCompra !== null && r.precoCompra !== undefined ? Number(r.precoCompra) : 0;
+        const precoVenda = Number(r.precoVenda ?? 0);
+        return {
+          idProdutos: Number(r.idProdutos),
+          codDeBarra: String(r.codDeBarra ?? ''),
+          descricao: String(r.descricao ?? ''),
+          unidade: String(r.unidade ?? 'UN'),
+          precoCompra: Number(precoCompra.toFixed(2)),
+          precoVenda: Number(precoVenda.toFixed(2)),
+          estoque,
+          estoqueMinimo,
+          estoqueBaixo: estoque <= estoqueMinimo,
+          valorEstoqueVenda: Number((Math.max(0, estoque) * precoVenda).toFixed(2)),
+          valorEstoqueCusto: Number((Math.max(0, estoque) * precoCompra).toFixed(2)),
+        };
+      })
+      .filter((it) => {
+        if (params.onlyMinStock && !it.estoqueBaixo) return false;
+        if (params.precoMin !== null && params.precoMin !== undefined && it.precoVenda < params.precoMin) return false;
+        if (params.precoMax !== null && params.precoMax !== undefined && it.precoVenda > params.precoMax) return false;
+        if (params.estoqueMin !== null && params.estoqueMin !== undefined && it.estoque < params.estoqueMin) return false;
+        if (params.estoqueMax !== null && params.estoqueMax !== undefined && it.estoque > params.estoqueMax) return false;
+        if (q) {
+          const hay = normSearch(`${it.codDeBarra} ${it.descricao} ${it.idProdutos}`);
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalProdutos: items.length,
+        estoqueBaixoCount: items.filter((i) => i.estoqueBaixo).length,
+        totalUnidades: items.reduce((s, i) => s + Math.max(0, i.estoque), 0),
+        valorTotalVenda: Number(items.reduce((s, i) => s + i.valorEstoqueVenda, 0).toFixed(2)),
+        valorTotalCusto: Number(items.reduce((s, i) => s + i.valorEstoqueCusto, 0).toFixed(2)),
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO DE SERVIÇOS ========================= */
+  public getServicosReport(params: {
+    servico?: string;
+    cliente?: string;
+    precoMin?: number | null;
+    precoMax?: number | null;
+  }) {
+    const db = this.getDb();
+    const qSrv = normSearch(params.servico || '');
+    const qCli = normSearch(params.cliente || '');
+
+    // If filtering by client name, aggregate from servicos_os joined with os + clientes
+    const rows = db
+      .prepare(`
+        SELECT
+          s.idServicos,
+          s.nome,
+          s.descricao,
+          s.preco,
+          s.manutencao_obrigatoria,
+          s.intervalos_meses,
+          COALESCE((
+            SELECT SUM(so.quantidade)
+            FROM servicos_os so
+            INNER JOIN os o ON o.idOs = so.os_id
+            LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+            WHERE so.servicos_id = s.idServicos
+              AND LOWER(COALESCE(o.status, '')) <> 'cancelado'
+              AND (? = '' OR LOWER(COALESCE(c.nomeCliente, '')) LIKE ?)
+          ), 0) AS qtdRealizada,
+          COALESCE((
+            SELECT SUM(so.subTotal)
+            FROM servicos_os so
+            INNER JOIN os o ON o.idOs = so.os_id
+            LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+            WHERE so.servicos_id = s.idServicos
+              AND LOWER(COALESCE(o.status, '')) <> 'cancelado'
+              AND (? = '' OR LOWER(COALESCE(c.nomeCliente, '')) LIKE ?)
+          ), 0) AS faturamentoOs,
+          COALESCE((
+            SELECT SUM(sp.quantidade * COALESCE(p.precoCompra, p.precoVenda, 0))
+            FROM servico_produtos sp
+            INNER JOIN produtos p ON p.idProdutos = sp.produtos_id
+            WHERE sp.servicos_id = s.idServicos
+          ), 0) AS custoInsumos
+        FROM servicos s
+        ORDER BY faturamentoOs DESC, s.nome COLLATE NOCASE ASC
+      `)
+      .all(qCli, `%${qCli}%`, qCli, `%${qCli}%`) as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const preco = Number(r.preco ?? 0);
+        const custoInsumos = Number(Number(r.custoInsumos ?? 0).toFixed(2));
+        return {
+          idServicos: Number(r.idServicos),
+          nome: String(r.nome ?? ''),
+          descricao: String(r.descricao ?? ''),
+          preco: Number(preco.toFixed(2)),
+          custoInsumos,
+          margemUnitaria: Number((preco - custoInsumos).toFixed(2)),
+          manutencaoObrigatoria: Number(r.manutencao_obrigatoria ?? 0) === 1,
+          intervalosMeses: String(r.intervalos_meses ?? ''),
+          qtdRealizada: Number(r.qtdRealizada ?? 0),
+          faturamentoOs: Number(Number(r.faturamentoOs ?? 0).toFixed(2)),
+        };
+      })
+      .filter((it) => {
+        if (qCli && it.qtdRealizada === 0) return false;
+        if (qSrv && !normSearch(`${it.nome} ${it.descricao}`).includes(qSrv)) return false;
+        if (params.precoMin !== null && params.precoMin !== undefined && it.preco < params.precoMin) return false;
+        if (params.precoMax !== null && params.precoMax !== undefined && it.preco > params.precoMax) return false;
+        return true;
+      });
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalServicos: items.length,
+        totalExecucoes: items.reduce((s, i) => s + i.qtdRealizada, 0),
+        faturamentoTotal: Number(items.reduce((s, i) => s + i.faturamentoOs, 0).toFixed(2)),
+        precoMedio:
+          items.length > 0
+            ? Number((items.reduce((s, i) => s + i.preco, 0) / items.length).toFixed(2))
+            : 0,
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO DE ORDENS DE SERVIÇO ========================= */
+  public getOsReport(params: {
+    startDate?: string;
+    endDate?: string;
+    cliente?: string;
+    status?: string;
+    faturado?: string;
+  }) {
+    const db = this.getDb();
+    const { startDate, endDate } = this.validateOptionalDateRange(params.startDate, params.endDate);
+    const qCli = normSearch(params.cliente || '');
+    const statusFilter = normSearch(params.status || '');
+    const faturadoFilter = (params.faturado || 'todos').toLowerCase();
+
+    const rows = db
+      .prepare(`
+        SELECT
+          o.idOs,
+          o.numero_os,
+          o.dataInicial,
+          o.dataFinal,
+          o.status,
+          o.faturado,
+          o.valorTotal,
+          o.desconto,
+          o.valor_desconto,
+          o.tipo_desconto,
+          o.garantia,
+          c.numero_cadastro,
+          c.nomeCliente,
+          c.documento,
+          c.telefone,
+          c.celular,
+          COALESCE(NULLIF(car.carro, ''), NULLIF(c.veiculo, ''), '') AS veiculo,
+          COALESCE(NULLIF(car.placa, ''), NULLIF(c.placa, ''), '') AS placa,
+          (
+            SELECT GROUP_CONCAT(so.servico, ', ')
+            FROM servicos_os so
+            WHERE so.os_id = o.idOs
+          ) AS servicosResumo
+        FROM os o
+        INNER JOIN clientes c ON c.idClientes = o.clientes_id
+        LEFT JOIN carros car ON car.idCarros = o.idCarros AND o.idCarros > 0
+        ORDER BY COALESCE(o.dataInicial, '0000-00-00') DESC, o.numero_os DESC, o.idOs DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const dataInicial = r.dataInicial ? String(r.dataInicial).slice(0, 10) : null;
+        const dataFinal = r.dataFinal ? String(r.dataFinal).slice(0, 10) : null;
+        return {
+          idOs: Number(r.idOs),
+          numero_os: Number(r.numero_os ?? r.idOs),
+          dataInicial,
+          dataFinal,
+          status: String(r.status ?? ''),
+          faturado: Number(r.faturado ?? 0) === 1,
+          valorTotal: Number(Number(r.valorTotal ?? 0).toFixed(2)),
+          desconto: Number(Number(r.desconto ?? 0).toFixed(2)),
+          numero_cadastro: Number(r.numero_cadastro ?? 0),
+          nomeCliente: String(r.nomeCliente ?? ''),
+          documento: String(r.documento ?? ''),
+          telefone: String(r.celular || r.telefone || ''),
+          veiculo: String(r.veiculo ?? ''),
+          placa: String(r.placa ?? ''),
+          servicosResumo: String(r.servicosResumo ?? ''),
+        };
+      })
+      .filter((it) => {
+        if (startDate && (!it.dataInicial || it.dataInicial < startDate)) return false;
+        if (endDate && (!it.dataInicial || it.dataInicial > endDate)) return false;
+        if (statusFilter && statusFilter !== 'todos' && normSearch(it.status) !== statusFilter) {
+          return false;
+        }
+        if (faturadoFilter === 'sim' && !it.faturado) return false;
+        if (faturadoFilter === 'nao' && it.faturado) return false;
+        if (qCli) {
+          const hay = normSearch(
+            `${it.numero_os} ${it.numero_cadastro} ${it.nomeCliente} ${it.documento} ${it.telefone} ${it.veiculo} ${it.placa}`
+          );
+          if (!hay.includes(qCli)) return false;
+        }
+        return true;
+      });
+
+    const ativas = items.filter((i) => normSearch(i.status) !== 'cancelado');
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalOs: items.length,
+        osFaturadas: items.filter((i) => i.faturado).length,
+        osCanceladas: items.filter((i) => normSearch(i.status) === 'cancelado').length,
+        valorTotal: Number(ativas.reduce((s, i) => s + i.valorTotal, 0).toFixed(2)),
+        valorFaturado: Number(
+          items.filter((i) => i.faturado).reduce((s, i) => s + i.valorTotal, 0).toFixed(2)
+        ),
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO DE ORÇAMENTOS ========================= */
+  public getOrcamentosReport(params: {
+    startDate?: string;
+    endDate?: string;
+    cliente?: string;
+    status?: string;
+  }) {
+    const db = this.getDb();
+    const { startDate, endDate } = this.validateOptionalDateRange(params.startDate, params.endDate);
+    const q = normSearch(params.cliente || '');
+    const statusFilter = (params.status || 'todos').toLowerCase();
+
+    const rows = db
+      .prepare(`
+        SELECT
+          idOrcamento, numero_orcamento, status, cliente_nome, cliente_telefone,
+          veiculo_modelo, veiculo_placa, data_emissao, data_validade,
+          forma_pgto_prevista, valor_cartao, valor_pix, valor_total, numero_os,
+          cliente_aprovou_em, cliente_ajuste_em
+        FROM orcamentos
+        ORDER BY numero_orcamento DESC, idOrcamento DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const dataEmissao = r.data_emissao ? String(r.data_emissao).slice(0, 10) : null;
+        return {
+          idOrcamento: Number(r.idOrcamento),
+          numero_orcamento: Number(r.numero_orcamento ?? r.idOrcamento),
+          status: String(r.status ?? 'pendente'),
+          cliente_nome: String(r.cliente_nome ?? ''),
+          cliente_telefone: String(r.cliente_telefone ?? ''),
+          veiculo_modelo: String(r.veiculo_modelo ?? ''),
+          veiculo_placa: String(r.veiculo_placa ?? ''),
+          data_emissao: dataEmissao,
+          data_validade: r.data_validade ? String(r.data_validade).slice(0, 10) : null,
+          forma_pgto_prevista: String(r.forma_pgto_prevista ?? 'pix'),
+          valor_cartao: Number(Number(r.valor_cartao ?? 0).toFixed(2)),
+          valor_pix: Number(Number(r.valor_pix ?? 0).toFixed(2)),
+          valor_total: Number(Number(r.valor_total ?? 0).toFixed(2)),
+          numero_os: r.numero_os ? Number(r.numero_os) : null,
+          solicitouAjuste: Boolean(r.cliente_ajuste_em),
+        };
+      })
+      .filter((it) => {
+        if (startDate && (!it.data_emissao || it.data_emissao < startDate)) return false;
+        if (endDate && (!it.data_emissao || it.data_emissao > endDate)) return false;
+        if (statusFilter !== 'todos' && it.status.toLowerCase() !== statusFilter) return false;
+        if (q) {
+          const hay = normSearch(
+            `${it.numero_orcamento} ${it.cliente_nome} ${it.cliente_telefone} ${it.veiculo_modelo} ${it.veiculo_placa}`
+          );
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalOrcamentos: items.length,
+        pendentes: items.filter((i) => i.status === 'pendente').length,
+        aprovados: items.filter((i) => i.status === 'aprovado').length,
+        recusados: items.filter((i) => i.status === 'recusado').length,
+        valorTotalPix: Number(items.reduce((s, i) => s + i.valor_pix, 0).toFixed(2)),
+        valorAprovado: Number(
+          items.filter((i) => i.status === 'aprovado').reduce((s, i) => s + i.valor_total, 0).toFixed(2)
+        ),
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO FINANCEIRO ========================= */
+  public getFinanceiroReport(params: {
+    startDate?: string;
+    endDate?: string;
+    tipo?: string;
+    situacao?: string;
+    formaPgto?: string;
+    dateField?: string;
+  }) {
+    const db = this.getDb();
+    const { startDate, endDate } = this.validateOptionalDateRange(params.startDate, params.endDate);
+    const tipoFilter = (params.tipo || 'todos').toLowerCase();
+    const situacaoFilter = (params.situacao || 'todos').toLowerCase();
+    const formaFilter = normSearch(params.formaPgto || '');
+    const usePagamento = params.dateField === 'pagamento';
+
+    const rows = db
+      .prepare(`
+        SELECT
+          l.idLancamentos,
+          l.descricao,
+          l.valor,
+          l.desconto,
+          l.valor_desconto,
+          l.data_vencimento,
+          l.data_pagamento,
+          l.baixado,
+          l.forma_pgto,
+          l.tipo,
+          COALESCE(c.nomeCliente, l.cliente_fornecedor, '') AS clienteNome,
+          c.numero_cadastro
+        FROM lancamentos l
+        LEFT JOIN clientes c ON c.idClientes = l.clientes_id
+        ORDER BY COALESCE(l.data_vencimento, l.data_pagamento, '0000-00-00') DESC, l.idLancamentos DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => {
+        const valor = Number(r.valor ?? 0);
+        const valorDesconto = Number(r.valor_desconto ?? 0);
+        const valorLiquido = Number((valorDesconto > 0 ? valorDesconto : valor).toFixed(2));
+        const dataVencimento = r.data_vencimento ? String(r.data_vencimento).slice(0, 10) : null;
+        const dataPagamento = r.data_pagamento ? String(r.data_pagamento).slice(0, 10) : null;
+        const dataRef = usePagamento ? (dataPagamento || dataVencimento) : (dataVencimento || dataPagamento);
+        const baixado = Number(r.baixado ?? 0) === 1;
+        const tipo = String(r.tipo || 'receita').toLowerCase() === 'despesa' ? 'despesa' : 'receita';
+        return {
+          idLancamentos: Number(r.idLancamentos),
+          descricao: String(r.descricao ?? ''),
+          clienteNome: String(r.clienteNome ?? ''),
+          numero_cadastro:
+            r.numero_cadastro !== null && r.numero_cadastro !== undefined
+              ? Number(r.numero_cadastro)
+              : null,
+          tipo,
+          baixado,
+          forma_pgto: String(r.forma_pgto ?? ''),
+          data_vencimento: dataVencimento,
+          data_pagamento: dataPagamento,
+          dataReferencia: dataRef,
+          valorBruto: Number(valor.toFixed(2)),
+          valorLiquido,
+        };
+      })
+      .filter((it) => {
+        if (startDate && (!it.dataReferencia || it.dataReferencia < startDate)) return false;
+        if (endDate && (!it.dataReferencia || it.dataReferencia > endDate)) return false;
+        if (tipoFilter !== 'todos' && it.tipo !== tipoFilter) return false;
+        if (situacaoFilter === 'pago' && !it.baixado) return false;
+        if (situacaoFilter === 'pendente' && it.baixado) return false;
+        if (formaFilter && formaFilter !== 'todas' && normSearch(it.forma_pgto) !== formaFilter) {
+          return false;
+        }
+        return true;
+      });
+
+    let receitasPagas = 0;
+    let receitasPendentes = 0;
+    let despesasPagas = 0;
+    let despesasPendentes = 0;
+    for (const it of items) {
+      if (it.tipo === 'despesa') {
+        if (it.baixado) despesasPagas += it.valorLiquido;
+        else despesasPendentes += it.valorLiquido;
+      } else {
+        if (it.baixado) receitasPagas += it.valorLiquido;
+        else receitasPendentes += it.valorLiquido;
+      }
+    }
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalRegistros: items.length,
+        receitasPagas: Number(receitasPagas.toFixed(2)),
+        receitasPendentes: Number(receitasPendentes.toFixed(2)),
+        despesasPagas: Number(despesasPagas.toFixed(2)),
+        despesasPendentes: Number(despesasPendentes.toFixed(2)),
+        saldoRealizado: Number((receitasPagas - despesasPagas).toFixed(2)),
+      },
+      items,
+    };
+  }
+
+  /* ========================= RELATÓRIO SKU (PRODUTOS EM OS) ========================= */
+  public getSkuReport(params: {
+    startDate?: string;
+    endDate?: string;
+    cliente?: string;
+    produto?: string;
+  }) {
+    const db = this.getDb();
+    const { startDate, endDate } = this.validateOptionalDateRange(params.startDate, params.endDate);
+    const qCli = normSearch(params.cliente || '');
+    const qProd = normSearch(params.produto || '');
+
+    const rows = db
+      .prepare(`
+        SELECT
+          po.idProdutos_os,
+          po.os_id,
+          po.produtos_id,
+          COALESCE(NULLIF(po.descricao, ''), p.descricao, 'Produto') AS descricao,
+          COALESCE(p.codDeBarra, '') AS codDeBarra,
+          COALESCE(p.unidade, 'UN') AS unidade,
+          po.quantidade,
+          po.preco,
+          po.subTotal,
+          o.numero_os,
+          o.dataInicial,
+          o.status,
+          c.numero_cadastro,
+          c.nomeCliente
+        FROM produtos_os po
+        INNER JOIN os o ON o.idOs = po.os_id
+        LEFT JOIN produtos p ON p.idProdutos = po.produtos_id
+        LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+        WHERE LOWER(COALESCE(o.status, '')) <> 'cancelado'
+        ORDER BY COALESCE(o.dataInicial, '0000-00-00') DESC, po.idProdutos_os DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows
+      .map((r) => ({
+        idProdutos_os: Number(r.idProdutos_os),
+        os_id: Number(r.os_id),
+        numero_os: Number(r.numero_os ?? r.os_id),
+        produtos_id: Number(r.produtos_id ?? 0),
+        codDeBarra: String(r.codDeBarra ?? ''),
+        descricao: String(r.descricao ?? ''),
+        unidade: String(r.unidade ?? 'UN'),
+        quantidade: Number(r.quantidade ?? 0),
+        preco: Number(Number(r.preco ?? 0).toFixed(2)),
+        subTotal: Number(Number(r.subTotal ?? 0).toFixed(2)),
+        dataInicial: r.dataInicial ? String(r.dataInicial).slice(0, 10) : null,
+        status: String(r.status ?? ''),
+        numero_cadastro: Number(r.numero_cadastro ?? 0),
+        nomeCliente: String(r.nomeCliente ?? ''),
+      }))
+      .filter((it) => {
+        if (startDate && (!it.dataInicial || it.dataInicial < startDate)) return false;
+        if (endDate && (!it.dataInicial || it.dataInicial > endDate)) return false;
+        if (qCli) {
+          const hay = normSearch(`${it.numero_cadastro} ${it.nomeCliente} ${it.numero_os}`);
+          if (!hay.includes(qCli)) return false;
+        }
+        if (qProd) {
+          const hay = normSearch(`${it.codDeBarra} ${it.descricao} ${it.produtos_id}`);
+          if (!hay.includes(qProd)) return false;
+        }
+        return true;
+      });
+
+    // Consolidated per SKU
+    const skuMap = new Map<
+      string,
+      {
+        produtos_id: number;
+        codDeBarra: string;
+        descricao: string;
+        unidade: string;
+        quantidadeTotal: number;
+        valorTotal: number;
+        osCount: number;
+      }
+    >();
+    for (const it of items) {
+      const key = `${it.produtos_id}:${it.descricao.toLowerCase()}`;
+      const prev = skuMap.get(key) ?? {
+        produtos_id: it.produtos_id,
+        codDeBarra: it.codDeBarra,
+        descricao: it.descricao,
+        unidade: it.unidade,
+        quantidadeTotal: 0,
+        valorTotal: 0,
+        osCount: 0,
+      };
+      prev.quantidadeTotal = Number((prev.quantidadeTotal + it.quantidade).toFixed(3));
+      prev.valorTotal = Number((prev.valorTotal + it.subTotal).toFixed(2));
+      prev.osCount += 1;
+      skuMap.set(key, prev);
+    }
+
+    const consolidated = Array.from(skuMap.values()).sort((a, b) => b.valorTotal - a.valorTotal);
+
+    return {
+      emitente: this.getEmitente(),
+      summary: {
+        totalMovimentos: items.length,
+        totalSkusDistintos: consolidated.length,
+        quantidadeTotal: Number(items.reduce((s, i) => s + i.quantidade, 0).toFixed(3)),
+        valorTotal: Number(items.reduce((s, i) => s + i.subTotal, 0).toFixed(2)),
+      },
+      consolidated,
+      items,
+    };
+  }
 }
+

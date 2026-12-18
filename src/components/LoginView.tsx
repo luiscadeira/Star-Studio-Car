@@ -9,6 +9,7 @@ interface LoginViewProps {
   isDark: boolean;
   onToggleDarkMode: () => void;
   onAuthenticated: (user: AuthUserProfile) => void;
+  onOpenClientArea?: () => void;
 }
 
 export function LoginView({
@@ -17,6 +18,7 @@ export function LoginView({
   isDark,
   onToggleDarkMode,
   onAuthenticated,
+  onOpenClientArea,
 }: LoginViewProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -151,6 +153,18 @@ export function LoginView({
               {submitting ? 'Verificando...' : 'Entrar no sistema'}
             </button>
           </form>
+
+          {onOpenClientArea && (
+            <div className="border-t border-[#ECEFF3] bg-white px-6 py-3">
+              <button
+                type="button"
+                onClick={onOpenClientArea}
+                className="flex h-9 w-full items-center justify-center rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-xs font-semibold text-[#111418] transition-colors hover:border-[#9A5B13] hover:bg-[#FEF6EB]"
+              >
+                Sou cliente · Acessar Área do Cliente
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-1.5 border-t border-[#ECEFF3] bg-[#FAFBFD] px-6 py-3 text-[11px] text-[#6E7785]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#0E7A46]" />

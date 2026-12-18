@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { StarStudioDatabase, type ExportArtifactKey } from './server/starDatabase.ts';
 import { StarStudioModules } from './server/starDatabaseModules.ts';
 import { StarStudioAuth, type AuthUserProfile, type UserPermissions } from './server/starAuth.ts';
+import { StarClientPortal, type ClientPortalUser } from './server/starClientPortal.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -535,7 +536,7 @@ function buildManifestPayload(req: Request): Record<string, unknown> {
     theme_color: '#111418',
     background_color: '#F5F6F8',
     display: 'standalone',
-    orientation: 'portrait-primary',
+    orientation: 'any',
     lang: 'pt-BR',
     start_url: '/',
     scope: '/',
@@ -589,8 +590,81 @@ async function startServer(): Promise<void> {
   } catch (err) {
     console.error('Aviso ao inicializar autenticação:', err instanceof Error ? err.message : err);
   }
+  const starClientPortal = new StarClientPortal(
+    () => starDb.getConnection(),
+    () => starModules,
+    path.resolve(ROOT_DIR, 'data', 'os-photos')
+  );
+  try {
+    starClientPortal.init();
+  } catch (err) {
+    console.error('Aviso ao inicializar Área do Cliente:', err instanceof Error ? err.message : err);
+  }
 
   type AuthedRequest = Request & { authUser?: AuthUserProfile };
+  type ClientAuthedRequest = Request & { clientUser?: ClientPortalUser; clientToken?: string };
+
+  const CLIENT_REMEMBER_COOKIE = 'star_client_remember';
+
+  const extractClientCookieToken = (req: Request): string | null => {
+    const rawCookie = req.headers.cookie;
+    if (typeof rawCookie !== 'string' || !rawCookie) return null;
+    for (const part of rawCookie.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const name = part.slice(0, idx).trim();
+      if (name === CLIENT_REMEMBER_COOKIE) {
+        const val = decodeURIComponent(part.slice(idx + 1).trim());
+        return /^[a-f0-9]{64}$/.test(val) ? val : null;
+      }
+    }
+    return null;
+  };
+
+  const extractClientBearerToken = (req: Request): string | null => {
+    const auth = req.headers.authorization;
+    if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+      const tok = auth.slice(7).trim();
+      if (/^[a-f0-9]{64}$/.test(tok)) return tok;
+    }
+    return null;
+  };
+
+  const setClientRememberCookie = (req: Request, res: Response, token: string | null): void => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '').toLowerCase();
+    const isSecure = req.secure || forwardedProto === 'https';
+    if (!token) {
+      res.clearCookie(CLIENT_REMEMBER_COOKIE, {
+        httpOnly: true,
+        sameSite: isSecure ? 'none' : 'lax',
+        secure: isSecure,
+        path: '/',
+      });
+      return;
+    }
+    res.cookie(CLIENT_REMEMBER_COOKIE, token, {
+      httpOnly: true,
+      sameSite: isSecure ? 'none' : 'lax',
+      secure: isSecure,
+      partitioned: isSecure,
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+  };
+
+  const requireClientAuth = (req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const token = extractClientBearerToken(req) || extractClientCookieToken(req);
+    const clientUser = starClientPortal.verifySessionToken(token);
+    if (!clientUser || !token) {
+      res.status(401).json({ ok: false, error: 'Sessão de cliente expirada ou não autenticada.' });
+      return;
+    }
+    (req as ClientAuthedRequest).clientUser = clientUser;
+    (req as ClientAuthedRequest).clientToken = token;
+    next();
+  };
 
   const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1116,6 +1190,57 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Public client quote review & approval endpoints (unguessable 32-hex token, zero PII leaked)
+  app.get('/api/public/orcamento/:token', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const token = String(req.params.token ?? '').trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(token)) {
+      res.status(400).json({ ok: false, error: 'Link de orçamento inválido.' });
+      return;
+    }
+    try {
+      const data = starModules.getPublicOrcamentoByToken(token);
+      if (!data) {
+        res.status(404).json({ ok: false, error: 'Orçamento não encontrado.' });
+        return;
+      }
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar orçamento.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/public/orcamento/:token/responder',
+    verifySameOriginMutation,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const token = String(req.params.token ?? '').trim().toLowerCase();
+      if (!/^[a-f0-9]{32}$/.test(token)) {
+        res.status(400).json({ ok: false, error: 'Link de orçamento inválido.' });
+        return;
+      }
+      try {
+        const out = starModules.respondPublicOrcamento(
+          token,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível registrar sua resposta.',
+        });
+      }
+    }
+  );
+
   // Require authenticated Bearer session for every database endpoint (/api/db/*)
   app.use('/api/db', requireAuth);
 
@@ -1321,6 +1446,8 @@ async function startServer(): Promise<void> {
     'updated-sql',
     'backup-sql',
     'report-json',
+    'live-sqlite',
+    'desktop-sync-sql',
   ]);
 
   app.get(
@@ -1370,11 +1497,14 @@ async function startServer(): Promise<void> {
             receitasAbertas: 0,
             despesasAbertas: 0,
             valorTotalOs: 0,
+            custoInsumosOs: 0,
+            lucroEstimadoOs: 0,
           };
           dashboard.monthlySeries = [];
           dashboard.paymentBreakdown = [];
           dashboard.recentOs = dashboard.recentOs.map((o) => ({ ...o, valorTotal: 0 }));
           dashboard.topServices = dashboard.topServices.map((s) => ({ ...s, total: 0 }));
+          dashboard.expiringQuotes = dashboard.expiringQuotes.map((q) => ({ ...q, valor_total: 0 }));
         }
         res.json({ ok: true, dashboard });
       } catch (err) {
@@ -1389,7 +1519,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/db/lookups',
     requireAppHeader,
-    requirePerm((p) => p.clientes || p.veiculos || p.agendamentos || p.os || p.lancamentos),
+    requirePerm((p) => p.clientes || p.veiculos || p.agendamentos || p.os || p.lancamentos || p.editor),
     (_req: Request, res: Response) => {
       try {
         res.json({ ok: true, ...starModules.getLookupOptions() });
@@ -1434,6 +1564,42 @@ async function startServer(): Promise<void> {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Não foi possível salvar os dados do emitente.',
+        });
+      }
+    }
+  );
+
+  // Shared App & Desktop Studio Settings (stored in SQLite `app_config`)
+  app.get('/api/db/app-settings', requireAppHeader, (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...starModules.getAppSettings() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar configurações do sistema.',
+      });
+    }
+  });
+
+  app.put(
+    '/api/db/app-settings',
+    verifySameOriginMutation,
+    requirePerm((p) => p.configuracoes && p.criarEditar, 'Edição de configurações restrita.'),
+    express.json({ limit: '1mb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ ok: false, error: 'Dados inválidos.' });
+        return;
+      }
+      try {
+        res.json(starModules.saveAppSettings(body));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao salvar configurações.',
         });
       }
     }
@@ -1503,6 +1669,32 @@ async function startServer(): Promise<void> {
     }
   );
 
+  app.get(
+    '/api/db/vehicles/history',
+    requireAppHeader,
+    requirePerm((p) => p.veiculos || p.os || p.editor),
+    (req: Request, res: Response) => {
+      try {
+        const idCarros = req.query.idCarros ? parsePosInt(req.query.idCarros) ?? undefined : undefined;
+        const placa = typeof req.query.placa === 'string' ? req.query.placa.slice(0, 12) : undefined;
+        if (!idCarros && !placa) {
+          res.json({ ok: true, history: null });
+          return;
+        }
+        const history = starModules.getVehicleHistory({ idCarros, placa });
+        if (history && !canSeeFinance(req)) {
+          history.orders = history.orders.map((o) => ({ ...o, valorTotal: 0 }));
+        }
+        res.json({ ok: true, history });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao consultar histórico do veículo.',
+        });
+      }
+    }
+  );
+
   app.delete(
     '/api/db/vehicles/:id',
     verifySameOriginMutation,
@@ -1513,6 +1705,73 @@ async function startServer(): Promise<void> {
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       const out = starModules.deleteVehicle(id);
       res.status(out.ok ? 200 : 409).json(out);
+    }
+  );
+
+  // Serviços SQL + Receitas de Insumos
+  app.get(
+    '/api/db/services/recipes',
+    requireAppHeader,
+    requirePerm((p) => p.servicos || p.os || p.editor),
+    (req: Request, res: Response) => {
+      try {
+        let services = starModules.listServicesWithRecipes();
+        if (!canSeeFinance(req)) {
+          services = services.map((s) => ({
+            ...s,
+            preco: 0,
+            custoInsumos: 0,
+            margemEstimada: 0,
+            insumos: s.insumos.map((i) => ({ ...i, precoCompra: 0, precoVenda: 0, custoLinha: 0 })),
+          }));
+        }
+        res.json({ ok: true, services });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao listar receitas de serviços.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/services',
+    verifySameOriginMutation,
+    requirePerm((p) => p.servicos && p.criarEditar, 'Edição do catálogo restrita.'),
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const out = starModules.createSqlService((req.body ?? {}) as Record<string, unknown>);
+        res.status(201).json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao criar serviço.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/services/:id/recipe',
+    verifySameOriginMutation,
+    requirePerm((p) => p.servicos && p.criarEditar, 'Edição do catálogo restrita.'),
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const out = starModules.updateSqlServiceRecipe(id, (req.body ?? {}) as Record<string, unknown>);
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar receita do serviço.',
+        });
+      }
     }
   );
 
@@ -1735,6 +1994,8 @@ async function startServer(): Promise<void> {
           data.orders = data.orders.map((o) => ({
             ...o,
             valorTotal: 0,
+            custoInsumos: 0,
+            margemOs: 0,
             desconto: 0,
             valorDesconto: 0,
           }));
@@ -1794,6 +2055,92 @@ async function startServer(): Promise<void> {
           error: err instanceof Error ? err.message : 'Erro ao atualizar OS.',
         });
       }
+    }
+  );
+
+  // Fotos Antes e Depois das Ordens de Serviço (ADM)
+  app.get(
+    '/api/db/os/:idOs/photos',
+    requireAppHeader,
+    requirePerm((p) => p.os || p.clientes || p.inicio),
+    (req: Request, res: Response) => {
+      const idOs = parsePosInt(req.params.idOs);
+      if (!idOs) {
+        res.status(400).json({ ok: false, error: 'Número de OS inválido.' });
+        return;
+      }
+      res.json({ ok: true, photos: starClientPortal.listOsPhotos(idOs) });
+    }
+  );
+
+  app.post(
+    '/api/db/os/:idOs/photos',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.os || p.clientes) && p.criarEditar),
+    express.json({ limit: '4mb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const idOs = parsePosInt(req.params.idOs);
+      if (!idOs) {
+        res.status(400).json({ ok: false, error: 'Número de OS inválido.' });
+        return;
+      }
+      try {
+        const photo = starClientPortal.adminUploadOsPhoto(
+          idOs,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.status(201).json({ ok: true, photo });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao enviar foto.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/db/os-photos/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.os || p.clientes) && p.criarEditar),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Foto inválida.' });
+        return;
+      }
+      try {
+        res.json(starClientPortal.adminDeleteOsPhoto(id));
+      } catch (err) {
+        res.status(404).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao excluir foto.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/os-photos/:id/file',
+    requireAppHeader,
+    requirePerm((p) => p.os || p.clientes || p.inicio),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Foto inválida.' });
+        return;
+      }
+      const out = starClientPortal.getOsPhotoFileForAdmin(id);
+      if (!out.ok) {
+        res.status(out.status).json({ ok: false, error: out.error });
+        return;
+      }
+      res.setHeader('Content-Type', out.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.sendFile(out.filePath);
     }
   );
 
@@ -1894,6 +2241,1002 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Relatório Mensal de Receitas Brutas (MEI)
+  app.get(
+    '/api/db/relatorios/mei',
+    requireAppHeader,
+    requirePerm((p) => p.lancamentos && p.verFinanceiro, 'Relatório financeiro MEI restrito.'),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const startDate =
+          typeof req.query.startDate === 'string' ? req.query.startDate.slice(0, 10) : undefined;
+        const endDate =
+          typeof req.query.endDate === 'string' ? req.query.endDate.slice(0, 10) : undefined;
+        const dateField = req.query.dateField === 'vencimento' ? 'vencimento' : 'pagamento';
+        const report = starModules.getMeiReport({ startDate, endDate, dateField });
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório MEI.',
+        });
+      }
+    }
+  );
+
+  const parseOptNumQuery = (raw: unknown): number | null => {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.trim().replace(',', '.');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    if (!Number.isFinite(n) || n < 0 || n > 100_000_000) return null;
+    return n;
+  };
+  const parseOptDateQuery = (raw: unknown): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 10) : undefined;
+  const parseOptTextQuery = (raw: unknown): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 120) : undefined;
+
+  app.get(
+    '/api/db/relatorios/clientes',
+    requireAppHeader,
+    requirePerm((p) => p.clientes),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getClientesReport({
+          startDate: parseOptDateQuery(req.query.startDate),
+          endDate: parseOptDateQuery(req.query.endDate),
+          search: parseOptTextQuery(req.query.search),
+          tipoCliente: parseOptTextQuery(req.query.tipoCliente),
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.totalFaturado = 0;
+          report.items = report.items.map((it) => ({ ...it, totalGasto: 0 }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório de clientes.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/produtos',
+    requireAppHeader,
+    requirePerm((p) => p.produtos),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getProdutosReport({
+          search: parseOptTextQuery(req.query.search),
+          precoMin: parseOptNumQuery(req.query.precoMin),
+          precoMax: parseOptNumQuery(req.query.precoMax),
+          estoqueMin: parseOptNumQuery(req.query.estoqueMin),
+          estoqueMax: parseOptNumQuery(req.query.estoqueMax),
+          onlyMinStock: req.query.onlyMinStock === '1' || req.query.onlyMinStock === 'true',
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.valorTotalVenda = 0;
+          report.summary.valorTotalCusto = 0;
+          report.items = report.items.map((it) => ({
+            ...it,
+            precoCompra: 0,
+            precoVenda: 0,
+            valorEstoqueVenda: 0,
+            valorEstoqueCusto: 0,
+          }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório de produtos.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/servicos',
+    requireAppHeader,
+    requirePerm((p) => p.servicos || p.os),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getServicosReport({
+          servico: parseOptTextQuery(req.query.servico),
+          cliente: parseOptTextQuery(req.query.cliente),
+          precoMin: parseOptNumQuery(req.query.precoMin),
+          precoMax: parseOptNumQuery(req.query.precoMax),
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.faturamentoTotal = 0;
+          report.summary.precoMedio = 0;
+          report.items = report.items.map((it) => ({
+            ...it,
+            preco: 0,
+            custoInsumos: 0,
+            margemUnitaria: 0,
+            faturamentoOs: 0,
+          }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório de serviços.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/os',
+    requireAppHeader,
+    requirePerm((p) => p.os),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getOsReport({
+          startDate: parseOptDateQuery(req.query.startDate),
+          endDate: parseOptDateQuery(req.query.endDate),
+          cliente: parseOptTextQuery(req.query.cliente),
+          status: parseOptTextQuery(req.query.status),
+          faturado: parseOptTextQuery(req.query.faturado),
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.valorTotal = 0;
+          report.summary.valorFaturado = 0;
+          report.items = report.items.map((it) => ({ ...it, valorTotal: 0, desconto: 0 }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório de OS.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/orcamentos',
+    requireAppHeader,
+    requirePerm((p) => p.editor || p.os),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getOrcamentosReport({
+          startDate: parseOptDateQuery(req.query.startDate),
+          endDate: parseOptDateQuery(req.query.endDate),
+          cliente: parseOptTextQuery(req.query.cliente),
+          status: parseOptTextQuery(req.query.status),
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.valorTotalPix = 0;
+          report.summary.valorAprovado = 0;
+          report.items = report.items.map((it) => ({
+            ...it,
+            valor_cartao: 0,
+            valor_pix: 0,
+            valor_total: 0,
+          }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório de orçamentos.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/financeiro',
+    requireAppHeader,
+    requirePerm((p) => p.lancamentos && p.verFinanceiro, 'Relatório financeiro restrito.'),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getFinanceiroReport({
+          startDate: parseOptDateQuery(req.query.startDate),
+          endDate: parseOptDateQuery(req.query.endDate),
+          tipo: parseOptTextQuery(req.query.tipo),
+          situacao: parseOptTextQuery(req.query.situacao),
+          formaPgto: parseOptTextQuery(req.query.formaPgto),
+          dateField: req.query.dateField === 'pagamento' ? 'pagamento' : 'vencimento',
+        });
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório financeiro.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/relatorios/sku',
+    requireAppHeader,
+    requirePerm((p) => p.produtos || p.os),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const report = starModules.getSkuReport({
+          startDate: parseOptDateQuery(req.query.startDate),
+          endDate: parseOptDateQuery(req.query.endDate),
+          cliente: parseOptTextQuery(req.query.cliente),
+          produto: parseOptTextQuery(req.query.produto),
+        });
+        if (!canSeeFinance(req)) {
+          report.summary.valorTotal = 0;
+          report.consolidated = report.consolidated.map((c) => ({ ...c, valorTotal: 0 }));
+          report.items = report.items.map((it) => ({ ...it, preco: 0, subTotal: 0 }));
+        }
+        res.json({ ok: true, report });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar relatório SKU.',
+        });
+      }
+    }
+  );
+
+  // Orçamentos (orcamentos)
+  const redactOrcamentoFinance = <
+    T extends {
+      valor_cartao: number;
+      valor_pix: number;
+      valor_total: number;
+      pix_valor_manual: number;
+      desconto: number;
+      servicos: Array<{ precoCartao: number; precoPix: number }>;
+    },
+  >(
+    q: T
+  ): T => ({
+    ...q,
+    valor_cartao: 0,
+    valor_pix: 0,
+    valor_total: 0,
+    pix_valor_manual: 0,
+    desconto: 0,
+    servicos: q.servicos.map((s) => ({ ...s, precoCartao: 0, precoPix: 0 })),
+  });
+
+  app.get(
+    '/api/db/orcamentos',
+    requireAppHeader,
+    requirePerm((p) => p.editor || p.os),
+    (req: Request, res: Response) => {
+      try {
+        const data = starModules.listOrcamentos({
+          search: typeof req.query.search === 'string' ? req.query.search.slice(0, 120) : '',
+          status: typeof req.query.status === 'string' ? req.query.status.slice(0, 20) : 'todos',
+          dir: req.query.dir === 'asc' ? 'asc' : 'desc',
+        });
+        if (!canSeeFinance(req)) {
+          data.orcamentos = data.orcamentos.map(redactOrcamentoFinance);
+          data.metrics.valorPendente = 0;
+          data.metrics.valorAprovado = 0;
+          data.metrics.valorTotal = 0;
+        }
+        res.json({ ok: true, ...data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao listar orçamentos.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/orcamentos/:id',
+    requireAppHeader,
+    requirePerm((p) => p.editor || p.os),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const orc = starModules.getOrcamento(id);
+        if (!orc) {
+          res.status(404).json({ ok: false, error: 'Orçamento não encontrado.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          orcamento: canSeeFinance(req) ? orc : redactOrcamentoFinance(orc),
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao carregar orçamento.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/orcamentos',
+    verifySameOriginMutation,
+    requirePerm((p) => p.editor && p.criarEditar, 'Criação de orçamentos restrita.'),
+    express.json({ limit: '128kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const out = starModules.createOrcamento((req.body ?? {}) as Record<string, unknown>);
+        res.status(201).json({
+          ok: true,
+          idOrcamento: out.idOrcamento,
+          numero_orcamento: out.numero_orcamento,
+          orcamento: canSeeFinance(req) ? out.orcamento : redactOrcamentoFinance(out.orcamento),
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao salvar orçamento.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/orcamentos/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => p.editor && p.criarEditar, 'Edição de orçamentos restrita.'),
+    express.json({ limit: '128kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const out = starModules.updateOrcamento(id, (req.body ?? {}) as Record<string, unknown>);
+        res.json({
+          ok: true,
+          orcamento: canSeeFinance(req) ? out.orcamento : redactOrcamentoFinance(out.orcamento),
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar orçamento.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/db/orcamentos/:id/status',
+    verifySameOriginMutation,
+    requirePerm((p) => p.editor && p.criarEditar, 'Alteração de status de orçamento restrita.'),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const out = starModules.updateOrcamentoStatus(
+          id,
+          String(body.status ?? ''),
+          typeof body.motivo_recusa === 'string' ? body.motivo_recusa : undefined
+        );
+        res.json({
+          ok: true,
+          orcamento: canSeeFinance(req) ? out.orcamento : redactOrcamentoFinance(out.orcamento),
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar status do orçamento.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/orcamentos/:id/aprovar',
+    verifySameOriginMutation,
+    requirePerm((p) => p.editor && p.criarEditar, 'Aprovação de orçamento restrita.'),
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const out = starModules.aprovarOrcamento(id, {
+          osStatus: typeof body.osStatus === 'string' ? body.osStatus : undefined,
+          data_prevista: typeof body.data_prevista === 'string' ? body.data_prevista : undefined,
+          hora_prevista: typeof body.hora_prevista === 'string' ? body.hora_prevista : undefined,
+        });
+        res.json({
+          ...out,
+          orcamento: canSeeFinance(req) ? out.orcamento : redactOrcamentoFinance(out.orcamento),
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao aprovar orçamento.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/db/orcamentos/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => p.editor && p.excluir, 'Exclusão de orçamentos restrita.'),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      const out = starModules.deleteOrcamento(id);
+      res.status(out.ok ? 200 : 409).json(out);
+    }
+  );
+
+  // ========================= PUBLIC CEP LOOKUP (ViaCEP proxy) =========================
+  app.get('/api/public/cep/:cep', requireAppHeader, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const cepDigits = String(req.params.cep ?? '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cepDigits)) {
+      res.status(400).json({ ok: false, error: 'Informe um CEP válido com 8 dígitos.' });
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const viaRes = await fetch(`https://viacep.com.br/ws/${cepDigits}/json/`, {
+        signal: ctrl.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!viaRes.ok) {
+        res.status(502).json({ ok: false, error: 'Não foi possível consultar o CEP no ViaCEP.' });
+        return;
+      }
+      const data = (await viaRes.json()) as Record<string, unknown>;
+      if (data.erro) {
+        res.status(404).json({ ok: false, error: 'CEP não encontrado. Preencha o endereço manualmente.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        cep: `${cepDigits.slice(0, 5)}-${cepDigits.slice(5)}`,
+        logradouro: typeof data.logradouro === 'string' ? data.logradouro.slice(0, 70) : '',
+        complemento: typeof data.complemento === 'string' ? data.complemento.slice(0, 100) : '',
+        bairro: typeof data.bairro === 'string' ? data.bairro.slice(0, 45) : '',
+        localidade: typeof data.localidade === 'string' ? data.localidade.slice(0, 45) : '',
+        uf: typeof data.uf === 'string' ? data.uf.slice(0, 2).toUpperCase() : '',
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Serviço ViaCEP indisponível no momento. Preencha manualmente.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // ========================= CLIENT PORTAL (ISOLATED SELF-SERVICE) =========================
+  app.get('/api/client-portal/public-info', requireAppHeader, (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const branding = starAuth.getPublicBranding();
+      const portalSettings = starClientPortal.getPortalSettings();
+      const em = starModules.getEmitente();
+      res.json({
+        ok: true,
+        studioName: branding.studioName,
+        whatsapp: em.whatsapp || em.telefone || '',
+        cidade: em.cidade || '',
+        portalSettings,
+      });
+    } catch {
+      res.json({
+        ok: true,
+        studioName: 'STAR STUDIO CAR',
+        whatsapp: '',
+        cidade: '',
+        portalSettings: starClientPortal.getPortalSettings(),
+      });
+    }
+  });
+
+  app.post(
+    '/api/client-portal/check-existing',
+    verifySameOriginMutation,
+    express.json({ limit: '8kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const result = starClientPortal.checkExistingRegistration(
+          {
+            email: body.email,
+            telefone: body.telefone,
+            documento: body.documento,
+          },
+          clientIp
+        );
+        if (!result.ok) {
+          res.status(result.status).json({ ok: false, error: result.error });
+          return;
+        }
+        res.json(result);
+      } catch {
+        res.status(500).json({ ok: false, error: 'Erro ao verificar cadastro existente.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/client-portal/register',
+    verifySameOriginMutation,
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const result = starClientPortal.registerCustomer(body, clientIp, userAgent);
+        if (body.rememberMe) {
+          setClientRememberCookie(req, res, result.token);
+        } else {
+          setClientRememberCookie(req, res, null);
+        }
+        res.status(201).json({
+          ...result,
+          portalSettings: starClientPortal.getPortalSettings(),
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível concluir seu cadastro.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/client-portal/login',
+    verifySameOriginMutation,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rememberMe = Boolean(body.rememberMe);
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+      try {
+        const result = starClientPortal.loginCustomer(body.email, body.password, rememberMe, clientIp, userAgent);
+        if (!result.ok) {
+          res.status(result.status).json({ ok: false, error: result.error });
+          return;
+        }
+        setClientRememberCookie(req, res, rememberMe ? result.token : null);
+        res.json({
+          ...result,
+          portalSettings: starClientPortal.getPortalSettings(),
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao autenticar cliente.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/client-portal/logout', verifySameOriginMutation, (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = extractClientBearerToken(req) || extractClientCookieToken(req);
+    starClientPortal.revokeSessionToken(token);
+    setClientRememberCookie(req, res, null);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/client-portal/forgot-password',
+    verifySameOriginMutation,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const result = starClientPortal.verifyIdentityAndResetPassword(
+        (req.body ?? {}) as Record<string, unknown>,
+        clientIp
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json(result);
+    }
+  );
+
+  app.get('/api/client-portal/me', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({
+      ok: true,
+      user: cr.clientUser,
+      token: cr.clientToken,
+      portalSettings: starClientPortal.getPortalSettings(),
+    });
+  });
+
+  app.put(
+    '/api/client-portal/me',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      try {
+        const updated = starClientPortal.updateOwnProfile(
+          cr.clientUser!,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.json({ ok: true, user: updated });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar seus dados.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/client-portal/password',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const clientIp = (typeof req.ip === 'string' && req.ip) || req.socket.remoteAddress || 'unknown';
+      const result = starClientPortal.changeOwnPassword(
+        cr.clientUser!.idUsuarioCliente,
+        cr.clientToken ?? null,
+        (req.body ?? {}) as Record<string, unknown>,
+        clientIp
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true });
+    }
+  );
+
+  app.get('/api/client-portal/dashboard', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({ ok: true, ...starClientPortal.getDashboardForClient(cr.clientUser!) });
+  });
+
+  app.get('/api/client-portal/vehicles', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({ ok: true, vehicles: starClientPortal.listVehiclesForClient(cr.clientUser!.clientes_id) });
+  });
+
+  app.post(
+    '/api/client-portal/vehicles',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      try {
+        const created = starClientPortal.createVehicleForClient(
+          cr.clientUser!,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.status(201).json({ ok: true, ...created });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao cadastrar veículo.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/client-portal/vehicles/:id',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Veículo inválido.' }); return; }
+      try {
+        res.json(
+          starClientPortal.updateVehicleForClient(cr.clientUser!, id, (req.body ?? {}) as Record<string, unknown>)
+        );
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar veículo.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/client-portal/vehicles/:id',
+    verifySameOriginMutation,
+    requireClientAuth,
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Veículo inválido.' }); return; }
+      const out = starClientPortal.deleteVehicleForClient(cr.clientUser!, id);
+      res.status(out.ok ? 200 : 409).json(out);
+    }
+  );
+
+  app.get('/api/client-portal/services', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({ ok: true, orders: starClientPortal.listOrdersForClient(cr.clientUser!.clientes_id) });
+  });
+
+  app.get(
+    '/api/client-portal/os-photos/:id/file',
+    requireAppHeader,
+    requireClientAuth,
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const id = parsePosInt(req.params.id);
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Foto inválida.' });
+        return;
+      }
+      const out = starClientPortal.getOsPhotoFileForClient(id, cr.clientUser!.clientes_id);
+      if (!out.ok) {
+        res.status(out.status).json({ ok: false, error: out.error });
+        return;
+      }
+      res.setHeader('Content-Type', out.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.sendFile(out.filePath);
+    }
+  );
+
+  app.get('/api/client-portal/orcamentos', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({
+      ok: true,
+      orcamentos: starClientPortal.listOrcamentosForClient(cr.clientUser!),
+      settings: starClientPortal.getPortalSettings(),
+    });
+  });
+
+  app.post(
+    '/api/client-portal/orcamentos/:id/respond',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Orçamento inválido.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const acao = body.acao === 'recusar' ? 'recusar' : 'aprovar';
+      try {
+        res.json(starClientPortal.respondOrcamentoForClient(cr.clientUser!, id, acao, body));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao responder orçamento.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/client-portal/agendamentos', requireAppHeader, requireClientAuth, (req: Request, res: Response) => {
+    const cr = req as ClientAuthedRequest;
+    res.json({
+      ok: true,
+      agendamentos: starClientPortal.listAgendamentosForClient(cr.clientUser!.clientes_id),
+      settings: starClientPortal.getPortalSettings(),
+    });
+  });
+
+  app.post(
+    '/api/client-portal/agendamentos',
+    verifySameOriginMutation,
+    requireClientAuth,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      try {
+        const out = starClientPortal.requestAgendamentoForClient(
+          cr.clientUser!,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.status(201).json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao solicitar agendamento.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/client-portal/agendamentos/:id/cancel',
+    verifySameOriginMutation,
+    requireClientAuth,
+    (req: Request, res: Response) => {
+      const cr = req as ClientAuthedRequest;
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Agendamento inválido.' }); return; }
+      const out = starClientPortal.cancelAgendamentoForClient(cr.clientUser!, id);
+      res.status(out.ok ? 200 : 400).json(out);
+    }
+  );
+
+  app.get('/api/client-portal/catalog-services', requireAppHeader, requireClientAuth, (_req: Request, res: Response) => {
+    res.json({ ok: true, services: starClientPortal.listCatalogServices() });
+  });
+
+  // ========================= ADM PORTAL CONTROL (/api/db/portal-adm/*) =========================
+  app.get(
+    '/api/db/portal-adm/clients',
+    requireAppHeader,
+    requirePerm((p) => p.clientes),
+    (req: Request, res: Response) => {
+      const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 120) : '';
+      const filter = typeof req.query.filter === 'string' ? req.query.filter.slice(0, 30) : 'todos';
+      res.json({ ok: true, ...starClientPortal.adminListClientsWithPortal(search, filter) });
+    }
+  );
+
+  app.get(
+    '/api/db/portal-adm/clients/:id',
+    requireAppHeader,
+    requirePerm((p) => p.clientes),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      const dossier = starClientPortal.adminGetFullClientDossier(id);
+      if (!dossier) { res.status(404).json({ ok: false, error: 'Cliente não encontrado.' }); return; }
+      if (!canSeeFinance(req)) {
+        dossier.orders = dossier.orders.map((o) => ({ ...o, valorTotal: 0, desconto: 0 }));
+      }
+      res.json({ ok: true, dossier });
+    }
+  );
+
+  app.put(
+    '/api/db/portal-adm/clients/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => p.clientes && p.criarEditar),
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        res.json(starClientPortal.adminUpdateClientProfile(id, (req.body ?? {}) as Record<string, unknown>));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar cadastro.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/portal-adm/clients/:id/provision',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.clientes || p.usuarios) && p.criarEditar),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        res.status(201).json(starClientPortal.adminProvisionPortalAccess(id, body));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao criar acesso ao portal.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/db/portal-adm/accounts/:id/status',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.clientes || p.usuarios) && p.criarEditar),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Conta inválida.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const nextStatus = body.status === 'bloqueado' ? 'bloqueado' : 'ativo';
+      try {
+        res.json(starClientPortal.adminTogglePortalStatus(id, nextStatus));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao alterar status da conta.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/portal-adm/accounts/:id/recovery-code',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.clientes || p.usuarios) && p.criarEditar),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Conta inválida.' }); return; }
+      try {
+        res.json(starClientPortal.adminGenerateRecoveryCode(id));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar código de redefinição.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/portal-adm/services-feed',
+    requireAppHeader,
+    requirePerm((p) => p.clientes || p.os || p.servicos),
+    (req: Request, res: Response) => {
+      const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 120) : '';
+      let items = starClientPortal.adminListClientServicesFeed(search);
+      if (!canSeeFinance(req)) {
+        items = items.map((it) => ({ ...it, preco: 0, subTotal: 0 }));
+      }
+      res.json({ ok: true, items });
+    }
+  );
+
+  app.get(
+    '/api/db/portal-adm/accounts',
+    requireAppHeader,
+    requirePerm((p) => p.clientes || p.usuarios),
+    (_req: Request, res: Response) => {
+      res.json({ ok: true, ...starClientPortal.adminListPortalAccounts() });
+    }
+  );
+
+  app.put(
+    '/api/db/portal-adm/settings',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.configuracoes || p.usuarios || p.clientes) && p.criarEditar),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const settings = starClientPortal.updatePortalSettings((req.body ?? {}) as Record<string, unknown>);
+      res.json({ ok: true, settings });
+    }
+  );
+
   if (isProd) {
     app.use(express.static(DIST_DIR, { index: false }));
     app.get('*', (_req: Request, res: Response) => {
@@ -1904,12 +3247,31 @@ async function startServer(): Promise<void> {
       res.send(patchHtmlIconLinks(rawHtml));
     });
   } else {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-vite-client-ws-when-hmr-off',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+                    'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });'
+                  );
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
-        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+        hmr: !disableHmr,
+        ws: disableHmr ? false : undefined,
+        watch: disableHmr ? null : {},
       },
       appType: 'custom',
     });

@@ -63,7 +63,7 @@ const MODULE_PERMISSION_FIELDS: Array<{
   { key: 'os', label: 'Ordens de Serviço', hint: 'Consulta e abertura de OS' },
   { key: 'lancamentos', label: 'Lançamentos', hint: 'Receitas, despesas e caixa' },
   { key: 'servicos', label: 'Serviços', hint: 'Tabela de preços e duração' },
-  { key: 'editor', label: 'Comprovante / WhatsApp', hint: 'Vouchers e envio WhatsApp' },
+  { key: 'editor', label: 'Orçamento', hint: 'Orçamentos rápidos, listagem, aprovação em OS e WhatsApp' },
   { key: 'configuracoes', label: 'Configurações', hint: 'Dados do emitente e sistema' },
 ];
 

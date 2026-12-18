@@ -1,43 +1,43 @@
-# Star Studio Manager (Gerenciamento de Estética Automotiva)
+# Star Studio Car — Sistema de Gestão e Área do Cliente
 
-Sistema completo de gestão para estética automotiva, detailing, oficinas e serviços automotivos, desenvolvido com React, TypeScript, Tailwind CSS e Node.js (SQLite / API backend).
+Sistema completo de gestão para estética automotiva, detailing, oficinas e serviços automotivos, desenvolvido com React, TypeScript, Tailwind CSS e Node.js (SQLite com migração robusta e API backend integrada).
 
 ---
 
 ## 🚀 Funcionalidades Principais
 
-1. **Gestão de Clientes**:
-   - Cadastro completo de clientes (Nome, Telefone, CPF/CNPJ, Endereço com busca ViaCEP, E-mail, Observações).
-   - Listagem com numeração automática (#) e estatísticas de atendimento.
+### 1. Área do Cliente (Portal Exclusivo)
+- **Acesso Seguro**: Login individual e auto-cadastro intuitivo dividido em etapas com validação de CPF/Telefone/E-mail.
+- **Verificação de Cadastro Anterior**: Evita duplicidade ao detectar automaticamente clientes já cadastrados pelo estúdio no ADM, vinculando o histórico de veículos e ordens de serviço.
+- **Painel do Cliente (9 Módulos)**:
+  1. *Início*: Cartões de resumo, lembretes de manutenção/retorno e atalhos rápidos.
+  2. *Meus Dados*: Atualização cadastral com integração ViaCEP.
+  3. *Meus Veículos*: Gerenciamento de múltiplos veículos vinculados à conta.
+  4. *Meus Serviços*: Acompanhamento das ordens de serviço em andamento e galeria de fotos do "Antes e Depois".
+  5. *Histórico de Serviços*: Consulta completa aos atendimentos anteriores.
+  6. *Orçamentos*: Visualização e aprovação/recusa online de orçamentos com conversão automática em OS.
+  7. *Agendamentos*: Solicitação de novos horários sujeitos à confirmação.
+  8. *Alterar Senha*: Segurança com criptografia `bcrypt`.
+  9. *Sair*: Encerramento seguro de sessão.
 
-2. **Gestão de Veículos**:
-   - Cadastro de veículos vinculados aos clientes (Placa, Modelo, Montadora, Cor, Ano, Tipo, Banco de Couro, Chassi, Município/UF).
-   - **Auto-complete inteligente** com busca rápida de clientes ao cadastrar/editar veículos.
+### 2. Painel Administrativo & Controle Total
+- **Gestão de Clientes e Ficha Completa**: Visualização detalhada de dados pessoais, endereços, veículos, histórico e logs de acesso.
+- **Convites via WhatsApp**: Botões dedicados para envio instantâneo de convites de acesso com mensagem pronta e link direto (`/?area=cliente`).
+- **Fotos do "Antes e Depois" (OS)**: Ferramenta para anexar fotos de acompanhamento de serviços (com compactação e categorização em Antes/Depois), exibidas em tempo real para o cliente.
+- **Alertas de Manutenção e Retorno**: Lembretes automáticos na tela inicial do cliente baseados na data de revisão das Ordens de Serviço.
+- **Controle de Acesso (RBAC)**: Bloqueio/ativação de contas, geração de códigos seguros de redefinição de senha e permissões granulares por operador.
 
-3. **Ordens de Serviço (OS) & Agendamentos**:
-   - Criação de Orçamentos e Agendamentos / OS com cronograma e cálculo automático de duração.
-   - **Auto-complete de clientes** na Nova OS e Agendamentos com preenchimento instantâneo de dados e veículos.
-   - Diagrama interativo de vistoria e checklist de avarias do veículo.
-   - Comprovantes customizáveis com exportação para PNG e compartilhamento via WhatsApp.
-
-4. **Controle Financeiro & Lançamentos**:
-   - Registro de receitas e despesas com vínculo opcional a clientes e OS.
-   - Modos de pagamento flexíveis (Pix com payload Copia e Cola, Cartão, Dinheiro) e controle de parcelas.
-
-5. **Controle de Acesso (RBAC) & Usuários**:
-   - Gerenciamento de usuários (Administrador e Operador/Usuário com restrições e permissões por módulo).
-   - Restrição de visualização de valores financeiros para perfis sem permissão.
-
-6. **Configurações do Emitente**:
-   - Dados da empresa / emitente sincronizados diretamente com o banco de dados.
+### 3. Gestão Operacional & Financeira
+- **Ordens de Serviço (OS) & Orçamentos**: Cadastro ágil com auto-complete de clientes, vistoria de avarias e exportação de PDF.
+- **Controle Financeiro**: Lançamentos de receitas e despesas, formas de pagamento (Pix Copia e Cola, Cartão, Dinheiro) e controle de faturamento com restrição por perfil.
 
 ---
 
 ## 🛠️ Tecnologias Utilizadas
 
-- **Frontend**: React, TypeScript, Tailwind CSS, Lucide React.
-- **Backend**: Node.js, Express, TypeScript (`server.ts`), SQLite (`better-sqlite3` / starDatabase).
-- **Integrações**: ViaCEP (endereços), API Pix (payload Copia e Cola), WhatsApp (mensagens diretas).
+- **Frontend**: React, TypeScript, Tailwind CSS, Lucide React, Canvas API (compressão de imagens).
+- **Backend**: Node.js, Express, TypeScript (`server.ts`), SQLite (`better-sqlite3`).
+- **Segurança**: Prepared statements contra SQL Injection, hash de senhas (`bcryptjs`), cookies HttpOnly com `SameSite=None` (HTTPS) e validação estrita de mime-types em uploads de imagens.
 
 ---
 

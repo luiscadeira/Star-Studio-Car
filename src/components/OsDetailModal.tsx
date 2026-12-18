@@ -1,13 +1,17 @@
-import { useEffect } from 'react';
-import type { DbOsDetail } from '../types';
+import { useEffect, useState } from 'react';
+import type { DbOsDetail, StudioSettings } from '../types';
+import type { DbEmitente } from '../utils/starModulesApi';
+import { DEFAULT_STUDIO_SETTINGS } from '../data/defaults';
+import { exportDbOsPdf } from '../utils/pdfExport';
 import { formatBRL, formatDateBR } from '../utils/whatsapp';
+import { OsBeforeAfterGallery } from './OsBeforeAfterGallery';
 import {
   AlertCircle,
   Calendar,
   Car,
   CheckCircle2,
+  FileDown,
   FileText,
-  Image as ImageIcon,
   Paperclip,
   Printer,
   Receipt,
@@ -21,8 +25,12 @@ interface OsDetailModalProps {
   loading: boolean;
   error: string;
   canViewFinance?: boolean;
+  canCreateEdit?: boolean;
+  settings?: StudioSettings;
+  emitente?: DbEmitente | null;
   onClose: () => void;
   onOpenInEditor?: (os: DbOsDetail) => void;
+  onPhotosChanged?: () => void;
 }
 
 function getStatusClasses(status: string): string {
@@ -52,9 +60,16 @@ export function OsDetailModal({
   loading,
   error,
   canViewFinance = true,
+  canCreateEdit = true,
+  settings = DEFAULT_STUDIO_SETTINGS,
+  emitente = null,
   onClose,
   onOpenInEditor,
+  onPhotosChanged,
 }: OsDetailModalProps) {
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [photoFeedback, setPhotoFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -69,6 +84,17 @@ export function OsDetailModal({
   const productsSubtotal = os
     ? os.produtos.reduce((sum, p) => sum + (Number(p.subTotal) || Number(p.preco) * p.quantidade), 0)
     : 0;
+  const estimatedMargin = os ? Math.max(0, os.valorTotal - productsSubtotal) : 0;
+
+  const handleDownloadPdf = async () => {
+    if (!os || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportDbOsPdf(os, settings, emitente);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   return (
     <div
@@ -129,6 +155,18 @@ export function OsDetailModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {os && (
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleDownloadPdf()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8] disabled:opacity-50"
+              >
+                <FileDown className="h-3.5 w-3.5 text-[#9A5B13]" />
+                <span className="hidden sm:inline">{exportingPdf ? 'Gerando PDF...' : 'Baixar PDF'}</span>
+                <span className="sm:hidden">PDF</span>
+              </button>
+            )}
             {os && onOpenInEditor && (
               <button
                 type="button"
@@ -204,6 +242,11 @@ export function OsDetailModal({
                     <p className="mt-0.5 font-mono text-sm font-bold text-[#0E7A46] tabular-nums">
                       {formatBRL(os.valorTotal)}
                     </p>
+                    {productsSubtotal > 0 && (
+                      <p className="mt-0.5 font-mono text-[10.5px] text-[#525B67] tabular-nums">
+                        Insumos {formatBRL(productsSubtotal)} · Líq. {formatBRL(estimatedMargin)}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -494,40 +537,54 @@ export function OsDetailModal({
                 </div>
               )}
 
-              {/* Photos & Attachments references preserved from original SQL */}
-              {(os.fotos.length > 0 || os.anexos.length > 0) && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {os.fotos.length > 0 && (
-                    <div className="rounded-lg border border-[#E3E6EC] p-3.5 text-xs">
-                      <p className="flex items-center gap-1.5 font-semibold text-[#111418]">
-                        <ImageIcon className="h-3.5 w-3.5 text-[#9A5B13]" />
-                        Fotos preservadas ({os.fotos.length})
-                      </p>
-                      <ul className="mt-2 space-y-1 text-[11px] text-[#525B67]">
-                        {os.fotos.map((f) => (
-                          <li key={f.id} className="truncate font-mono">
-                            [{f.tipo}] {f.categoria ? `${f.categoria} · ` : ''}
-                            {f.caminho}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {os.anexos.length > 0 && (
-                    <div className="rounded-lg border border-[#E3E6EC] p-3.5 text-xs">
-                      <p className="flex items-center gap-1.5 font-semibold text-[#111418]">
-                        <Paperclip className="h-3.5 w-3.5 text-[#525B67]" />
-                        Anexos preservados ({os.anexos.length})
-                      </p>
-                      <ul className="mt-2 space-y-1 text-[11px] text-[#525B67]">
-                        {os.anexos.map((ax) => (
-                          <li key={ax.idAnexos} className="truncate font-mono">
-                            {ax.anexo || ax.path || `Anexo #${ax.idAnexos}`}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+              {/* Fotos Antes e Depois (upload ADM + exibição no Portal do Cliente) */}
+              <div className="space-y-2">
+                {photoFeedback && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                      photoFeedback.isError
+                        ? 'border-[#F8C2C2] bg-[#FEE2E2] text-[#B42318]'
+                        : 'border-[#B8E3CB] bg-[#ECFDF3] text-[#0E7A46]'
+                    }`}
+                  >
+                    {photoFeedback.msg}
+                  </div>
+                )}
+                <OsBeforeAfterGallery
+                  idOs={os.idOs}
+                  mode="adm"
+                  canUpload={canCreateEdit}
+                  initialPhotos={os.fotos.map((f) => ({
+                    id: f.id,
+                    idOs: os.idOs,
+                    tipo: f.tipo.toLowerCase() === 'depois' ? 'depois' : 'antes',
+                    legenda: f.categoria,
+                    dataCadastro: f.dataCadastro,
+                    hasFile: Boolean(f.hasFile),
+                    legacyPath: !f.hasFile ? f.caminho : undefined,
+                  }))}
+                  onChanged={onPhotosChanged}
+                  onNotify={(msg, isError) => {
+                    setPhotoFeedback({ msg, isError });
+                    window.setTimeout(() => setPhotoFeedback(null), 3500);
+                  }}
+                />
+              </div>
+
+              {/* Legacy attachments if present */}
+              {os.anexos.length > 0 && (
+                <div className="rounded-lg border border-[#E3E6EC] p-3.5 text-xs">
+                  <p className="flex items-center gap-1.5 font-semibold text-[#111418]">
+                    <Paperclip className="h-3.5 w-3.5 text-[#525B67]" />
+                    Anexos preservados ({os.anexos.length})
+                  </p>
+                  <ul className="mt-2 space-y-1 text-[11px] text-[#525B67]">
+                    {os.anexos.map((ax) => (
+                      <li key={ax.idAnexos} className="truncate font-mono">
+                        {ax.anexo || ax.path || `Anexo #${ax.idAnexos}`}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </>

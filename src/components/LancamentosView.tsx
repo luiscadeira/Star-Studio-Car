@@ -10,6 +10,7 @@ import {
   updateLancamento,
 } from '../utils/starModulesApi';
 import { formatBRL, formatDateBR } from '../utils/whatsapp';
+import { MeiReportView } from './MeiReportView';
 import {
   AlertCircle,
   ArrowDown,
@@ -93,7 +94,7 @@ export function LancamentosView({
   onDataChanged,
   localFinanceSlot,
 }: LancamentosViewProps) {
-  const [tab, setTab] = useState<'sql' | 'local'>('sql');
+  const [tab, setTab] = useState<'sql' | 'local' | 'mei'>('sql');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [tipoFilter, setTipoFilter] = useState('todos');
@@ -344,6 +345,8 @@ export function LancamentosView({
               <>
                 Fluxo de receitas e despesas da tabela <span className="font-mono">lancamentos</span>
               </>
+            ) : tab === 'mei' ? (
+              'Apuração mensal das receitas brutas do MEI (Resolução CGSN nº 140/2018)'
             ) : (
               'Resumo financeiro dos agendamentos salvos localmente'
             )}
@@ -351,7 +354,7 @@ export function LancamentosView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {localFinanceSlot && canViewFinance && (
+          {canViewFinance && (
             <div className="inline-flex rounded-lg border border-[#DCE0E6] bg-white p-0.5 text-xs">
               <button
                 type="button"
@@ -364,16 +367,29 @@ export function LancamentosView({
               >
                 Banco SQL ({metrics.total})
               </button>
+              {localFinanceSlot && (
+                <button
+                  type="button"
+                  onClick={() => setTab('local')}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    tab === 'local'
+                      ? 'bg-[#111418] text-white'
+                      : 'text-[#525B67] hover:text-[#111418]'
+                  }`}
+                >
+                  Resumo local
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setTab('local')}
+                onClick={() => setTab('mei')}
                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  tab === 'local'
-                    ? 'bg-[#111418] text-white'
+                  tab === 'mei'
+                    ? 'bg-[#9A5B13] text-white'
                     : 'text-[#525B67] hover:text-[#111418]'
                 }`}
               >
-                Resumo local
+                Relatório MEI
               </button>
             </div>
           )}
@@ -401,7 +417,9 @@ export function LancamentosView({
         </div>
       </div>
 
-      {tab === 'local' && canViewFinance && localFinanceSlot ? (
+      {tab === 'mei' && canViewFinance ? (
+        <MeiReportView onNotify={onNotify} embedded />
+      ) : tab === 'local' && canViewFinance && localFinanceSlot ? (
         localFinanceSlot
       ) : (
         <>

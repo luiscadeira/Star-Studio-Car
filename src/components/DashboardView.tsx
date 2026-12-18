@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ActiveView, DbOsDetail, UserPermissions } from '../types';
+import type { ActiveView, DbOsDetail, StudioSettings, UserPermissions } from '../types';
+import { DEFAULT_STUDIO_SETTINGS } from '../data/defaults';
 import { type DbDashboardData, fetchDashboard } from '../utils/starModulesApi';
 import { fetchDbOsDetail } from '../utils/starDbApi';
-import { formatBRL, formatDateBR } from '../utils/whatsapp';
+import {
+  buildQuoteFollowUpMessage,
+  buildReturnReminderMessage,
+  buildWhatsAppUrl,
+  formatBRL,
+  formatDateBR,
+} from '../utils/whatsapp';
 import { OsDetailModal } from './OsDetailModal';
 import {
   AlertCircle,
@@ -12,9 +19,13 @@ import {
   Car,
   ClipboardCheck,
   ClipboardList,
+  Clock,
+  MessageCircle,
   Package,
+  Plus,
   Receipt,
   RefreshCw,
+  Send,
   Users,
   Wrench,
 } from 'lucide-react';
@@ -22,9 +33,16 @@ import {
 interface DashboardViewProps {
   permissions?: UserPermissions;
   isAdmin?: boolean;
+  settings?: StudioSettings;
   onNavigate: (view: ActiveView) => void;
   onOpenDbOsInEditor: (os: DbOsDetail) => void;
   onCreateNewVoucher: () => void;
+  onCreateQuoteForFollowUp?: (prefill: {
+    customerName: string;
+    customerPhone: string;
+    vehicleModel: string;
+    vehiclePlate: string;
+  }) => void;
   onCountsLoaded?: (counts: DbDashboardData['counts']) => void;
 }
 
@@ -92,9 +110,11 @@ const AG_STATUS_LABEL: Record<string, string> = {
 export function DashboardView({
   permissions,
   isAdmin = true,
+  settings = DEFAULT_STUDIO_SETTINGS,
   onNavigate,
   onOpenDbOsInEditor,
   onCreateNewVoucher,
+  onCreateQuoteForFollowUp,
   onCountsLoaded,
 }: DashboardViewProps) {
   const hasPerm = (key: keyof UserPermissions) =>
@@ -182,7 +202,20 @@ export function DashboardView({
 
   if (!data) return null;
 
-  const { counts, finance, monthlySeries, paymentBreakdown, recentOs, recentAgendamentos, topServices, lowStockProducts, maintenances, emitente } = data;
+  const {
+    counts,
+    finance,
+    monthlySeries,
+    paymentBreakdown,
+    recentOs,
+    recentAgendamentos,
+    topServices,
+    lowStockProducts,
+    maintenances,
+    emitente,
+    expiringQuotes = [],
+    crmFollowUps = [],
+  } = data;
 
   const maxMonthly = Math.max(
     1,
@@ -258,6 +291,18 @@ export function DashboardView({
       icon: Receipt,
       alert: counts.lancamentosAbertos > 0,
     },
+    {
+      id: 'editor',
+      permKey: 'editor',
+      label: 'Orçamento',
+      value: counts.orcamentos ?? 0,
+      sub:
+        (counts.orcamentosPendentes ?? 0) > 0
+          ? `${counts.orcamentosPendentes} pendente(s)`
+          : `${counts.orcamentosAprovados ?? 0} aprovado(s)`,
+      icon: ClipboardCheck,
+      alert: (counts.orcamentosPendentes ?? 0) > 0,
+    },
   ];
   const moduleShortcuts = allShortcuts.filter((m) => hasPerm(m.permKey));
 
@@ -274,11 +319,11 @@ export function DashboardView({
   const barW = Math.max(12, Math.min(34, slotW * 0.56));
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4 sm:space-y-6">
       {/* Executive Header */}
-      <section className="flex flex-col gap-4 rounded-xl border border-[#E3E6EC] bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+      <section className="flex flex-col gap-3.5 rounded-xl border border-[#E3E6EC] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-5">
         <div className="min-w-0">
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418]">
+          <h1 className="truncate font-display text-lg font-bold tracking-tight text-[#111418] sm:text-xl">
             {emitente?.nomeFantasia || emitente?.nome || 'STAR STUDIO CAR'}
           </h1>
           <p className="mt-1 text-xs text-[#525B67]">
@@ -319,68 +364,80 @@ export function DashboardView({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932]"
             >
               <ClipboardCheck className="h-3.5 w-3.5" />
-              <span>Comprovante / WhatsApp</span>
+              <span>Orçamento</span>
             </button>
           )}
         </div>
       </section>
 
       {/* Primary 4-Column Flat KPI Strip */}
-      <section className="grid grid-cols-2 divide-x divide-y divide-[#E3E6EC] overflow-hidden rounded-xl border border-[#E3E6EC] bg-white lg:grid-cols-4 lg:divide-y-0">
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-[#6E7785]">Clientes cadastrados</p>
-          <p className="mt-1.5 font-mono text-2xl font-bold text-[#111418] tabular-nums">
+      <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[#E3E6EC] bg-[#E3E6EC] dark:bg-[#242B37] lg:grid-cols-4">
+        <div className="min-w-0 bg-white p-3.5 sm:p-5">
+          <p className="truncate text-[11px] font-medium text-[#6E7785] sm:text-xs">
+            Clientes cadastrados
+          </p>
+          <p className="mt-1.5 font-mono text-xl font-bold text-[#111418] tabular-nums sm:text-2xl">
             {counts.clientes}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-[#9A5B13] tabular-nums">
-            Sequência 1 a {counts.proximoNumeroCadastro - 1} · Próx. #{counts.proximoNumeroCadastro}
+          <p className="mt-1 truncate font-mono text-[10.5px] text-[#9A5B13] tabular-nums sm:text-[11px]">
+            Seq. 1 a {counts.proximoNumeroCadastro - 1} · Próx. #{counts.proximoNumeroCadastro}
           </p>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-[#6E7785]">Veículos registrados</p>
-          <p className="mt-1.5 font-mono text-2xl font-bold text-[#111418] tabular-nums">
+        <div className="min-w-0 bg-white p-3.5 sm:p-5">
+          <p className="truncate text-[11px] font-medium text-[#6E7785] sm:text-xs">
+            Veículos registrados
+          </p>
+          <p className="mt-1.5 font-mono text-xl font-bold text-[#111418] tabular-nums sm:text-2xl">
             {counts.veiculos}
           </p>
-          <p className="mt-1 text-[11px] text-[#6E7785]">
+          <p className="mt-1 truncate text-[10.5px] text-[#6E7785] sm:text-[11px]">
             {counts.servicos} serviços no catálogo SQL
           </p>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-[#6E7785]">Ordens de Serviço</p>
-          <p className="mt-1.5 font-mono text-2xl font-bold text-[#111418] tabular-nums">
+        <div className="min-w-0 bg-white p-3.5 sm:p-5">
+          <p className="truncate text-[11px] font-medium text-[#6E7785] sm:text-xs">
+            Ordens de Serviço
+          </p>
+          <p className="mt-1.5 font-mono text-xl font-bold text-[#111418] tabular-nums sm:text-2xl">
             {counts.osTotal}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-[#525B67] tabular-nums">
+          <p className="mt-1 truncate font-mono text-[10.5px] text-[#525B67] tabular-nums sm:text-[11px]">
             Seq. 01 a {String(Math.max(1, counts.proximoNumeroOs - 1)).padStart(2, '0')} · Próx. OS{' '}
             {String(counts.proximoNumeroOs).padStart(2, '0')}
           </p>
         </div>
 
         {canViewFinance ? (
-          <div className="p-4 sm:p-5">
-            <p className="text-xs font-medium text-[#6E7785]">Saldo realizado</p>
+          <div className="min-w-0 bg-white p-3.5 sm:p-5">
+            <p className="truncate text-[11px] font-medium text-[#6E7785] sm:text-xs">
+              Saldo realizado
+            </p>
             <p
-              className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+              className={`mt-1.5 break-words font-mono text-base font-bold leading-tight tabular-nums sm:text-2xl ${
                 finance.saldoRealizado >= 0 ? 'text-[#0E7A46]' : 'text-[#B42318]'
               }`}
             >
               {formatBRL(finance.saldoRealizado)}
             </p>
-            <p className="mt-1 font-mono text-[11px] text-[#6E7785] tabular-nums">
+            <p className="mt-1 truncate font-mono text-[10.5px] text-[#6E7785] tabular-nums sm:text-[11px]">
               {finance.receitasAbertas > 0
                 ? `${formatBRL(finance.receitasAbertas)} a receber`
                 : `${counts.lancamentos} lançamentos baixados`}
+              {(finance.custoInsumosOs ?? 0) > 0 &&
+                ` · Margem OS ${formatBRL(finance.lucroEstimadoOs ?? finance.valorTotalOs)}`}
             </p>
           </div>
         ) : (
-          <div className="p-4 sm:p-5">
-            <p className="text-xs font-medium text-[#6E7785]">Agendamentos ativos</p>
-            <p className="mt-1.5 font-mono text-2xl font-bold text-[#9A5B13] tabular-nums">
+          <div className="min-w-0 bg-white p-3.5 sm:p-5">
+            <p className="truncate text-[11px] font-medium text-[#6E7785] sm:text-xs">
+              Agendamentos ativos
+            </p>
+            <p className="mt-1.5 font-mono text-xl font-bold text-[#9A5B13] tabular-nums sm:text-2xl">
               {counts.agendamentosAtivos}
             </p>
-            <p className="mt-1 font-mono text-[11px] text-[#6E7785] tabular-nums">
+            <p className="mt-1 truncate font-mono text-[10.5px] text-[#6E7785] tabular-nums sm:text-[11px]">
               {counts.agendamentos} registros na agenda SQL
             </p>
           </div>
@@ -389,8 +446,8 @@ export function DashboardView({
 
       {/* Module Shortcuts Grid */}
       {moduleShortcuts.length > 0 && (
-        <section aria-label="Acesso rápido aos módulos">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <section aria-label="Acesso rápido aos módulos" className="min-w-0">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-7">
             {moduleShortcuts.map((m) => {
               const Icon = m.icon;
               return (
@@ -398,11 +455,11 @@ export function DashboardView({
                   key={m.id}
                   type="button"
                   onClick={() => onNavigate(m.id)}
-                  className="group flex flex-col justify-between rounded-xl border border-[#E3E6EC] bg-white p-3.5 text-left transition-colors hover:border-[#9A5B13]/50 hover:bg-[#FAFBFD]"
+                  className="group flex min-w-0 flex-col justify-between rounded-xl border border-[#E3E6EC] bg-white p-3 text-left transition-colors hover:border-[#9A5B13]/50 hover:bg-[#FAFBFD] sm:p-3.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span
-                      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border ${
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
                         m.alert
                           ? 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]'
                           : 'border-[#ECEFF3] bg-[#F7F8FA] text-[#525B67] group-hover:text-[#9A5B13]'
@@ -410,9 +467,9 @@ export function DashboardView({
                     >
                       <Icon className="h-4 w-4" />
                     </span>
-                    <ArrowRight className="h-3.5 w-3.5 text-[#CBD2DC] transition-transform group-hover:translate-x-0.5 group-hover:text-[#9A5B13]" />
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#CBD2DC] transition-transform group-hover:translate-x-0.5 group-hover:text-[#9A5B13]" />
                   </div>
-                  <div className="mt-3">
+                  <div className="mt-2.5 min-w-0 sm:mt-3">
                     <p className="font-mono text-lg font-bold text-[#111418] tabular-nums">
                       {m.value}
                     </p>
@@ -428,10 +485,10 @@ export function DashboardView({
 
       {/* Financial Charts Row: Monthly SVG Bar Chart + Payment Methods */}
       {canViewFinance && (
-      <section className="grid gap-6 lg:grid-cols-12">
-        <div className="rounded-xl border border-[#E3E6EC] bg-white p-5 lg:col-span-8">
+      <section className="grid min-w-0 gap-4 sm:gap-6 lg:grid-cols-12">
+        <div className="min-w-0 rounded-xl border border-[#E3E6EC] bg-white p-4 sm:p-5 lg:col-span-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-[#111418]">
                 Movimentação financeira mensal
               </h2>
@@ -456,10 +513,10 @@ export function DashboardView({
               Nenhum lançamento mensal encontrado no banco.
             </div>
           ) : (
-            <div className="mt-4 overflow-x-auto">
+            <div className="mt-4 w-full overflow-x-auto pb-1">
               <svg
                 viewBox={`0 0 ${chartW} ${chartH}`}
-                className="h-48 w-full min-w-[460px]"
+                className="h-44 w-full min-w-[360px] sm:h-48 sm:min-w-[460px]"
                 role="img"
                 aria-label="Gráfico de receitas e despesas mensais"
               >
@@ -543,7 +600,7 @@ export function DashboardView({
         </div>
 
         {/* Payment Breakdown */}
-        <div className="flex flex-col rounded-xl border border-[#E3E6EC] bg-white p-5 lg:col-span-4">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#E3E6EC] bg-white p-4 sm:p-5 lg:col-span-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-[#111418]">Formas de pagamento</h2>
@@ -599,9 +656,9 @@ export function DashboardView({
 
       {/* Low Stock Alert Banner (only if any) */}
       {lowStockProducts.length > 0 && (
-        <section className="rounded-xl border border-[#EBD2B0] bg-[#FBF4EB] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A5B13]">
+        <section className="min-w-0 rounded-xl border border-[#EBD2B0] bg-[#FBF4EB] p-3.5 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-[#9A5B13]">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>
                 Produtos no estoque mínimo ou zerado ({lowStockProducts.length})
@@ -621,7 +678,7 @@ export function DashboardView({
             {lowStockProducts.map((p) => (
               <div
                 key={p.idProdutos}
-                className="flex items-center justify-between rounded-lg border border-[#EBD2B0] bg-white px-3 py-2 text-xs"
+                className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#EBD2B0] bg-white px-3 py-2 text-xs"
               >
                 <span className="truncate font-medium text-[#111418]">{p.descricao}</span>
                 <span className="shrink-0 font-mono font-semibold text-[#B42318] tabular-nums">
@@ -633,38 +690,283 @@ export function DashboardView({
         </section>
       )}
 
+      {/* Expiring Quotes Follow-up + Post-Sale CRM Return */}
+      {(expiringQuotes.length > 0 || crmFollowUps.length > 0) && (
+        <section className="grid min-w-0 gap-4 sm:gap-6 lg:grid-cols-2">
+          {/* Expiring or Recently Expired Quotes */}
+          {hasPerm('editor') && (
+            <div className="min-w-0 overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
+                <div className="min-w-0">
+                  <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#111418]">
+                    <Clock className="h-4 w-4 shrink-0 text-[#9A5B13]" />
+                    <span>Follow-up de Orçamentos ({expiringQuotes.length})</span>
+                  </h2>
+                  <p className="text-[11px] text-[#6E7785]">
+                    Pendentes vencendo em até 3 dias ou vencidos recentemente
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('editor')}
+                  className="shrink-0 text-xs font-semibold text-[#9A5B13] hover:underline"
+                >
+                  Abrir orçamentos
+                </button>
+              </div>
+              {expiringQuotes.length === 0 ? (
+                <p className="p-6 text-center text-xs text-[#6E7785]">
+                  Nenhum orçamento próximo do vencimento no momento.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#ECEFF3]">
+                  {expiringQuotes.map((q) => {
+                    const orcCode = `ORC-${String(q.numero_orcamento).padStart(2, '0')}`;
+                    const statusTag =
+                      q.diasParaVencer < 0
+                        ? `Vencido há ${Math.abs(q.diasParaVencer)}d`
+                        : q.diasParaVencer === 0
+                          ? 'Vence hoje'
+                          : `Vence em ${q.diasParaVencer}d`;
+                    const msg = buildQuoteFollowUpMessage({
+                      numeroOrcamento: q.numero_orcamento,
+                      customerName: q.cliente_nome,
+                      vehicleModel: q.veiculo_modelo,
+                      plate: q.veiculo_placa,
+                      validadeIso: q.data_validade,
+                      valorTotal: q.valor_total,
+                      publicToken: q.public_token,
+                      settings,
+                    });
+                    const waUrl = buildWhatsAppUrl(q.cliente_telefone, msg);
+
+                    return (
+                      <div
+                        key={q.idOrcamento}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-[#111418]">{orcCode}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                q.diasParaVencer < 0
+                                  ? 'bg-[#FEE2E2] text-[#B42318]'
+                                  : 'bg-[#FBF4EB] text-[#9A5B13]'
+                              }`}
+                            >
+                              {statusTag}
+                            </span>
+                            {canViewFinance && q.valor_total > 0 && (
+                              <span className="font-mono font-semibold text-[#0E7A46] tabular-nums">
+                                {formatBRL(q.valor_total)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate font-medium text-[#111418]">
+                            {q.cliente_nome}
+                            {(q.veiculo_modelo || q.veiculo_placa) && (
+                              <span className="font-normal text-[#6E7785]">
+                                {' '}
+                                · {[q.veiculo_modelo, q.veiculo_placa].filter(Boolean).join(' ')}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0E7A46] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0B6338]"
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>Cobrar</span>
+                        </a>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Post-sale / CRM Client Return */}
+          <div className="min-w-0 overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#111418]">
+                  <MessageCircle className="h-4 w-4 shrink-0 text-[#0E7A46]" />
+                  <span>Pós-venda & Retorno CRM ({crmFollowUps.length})</span>
+                </h2>
+                <p className="text-[11px] text-[#6E7785]">
+                  Clientes com manutenção próxima/vencida ou sem retorno recente
+                </p>
+              </div>
+              {hasPerm('clientes') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('clientes')}
+                  className="text-xs font-semibold text-[#9A5B13] hover:underline"
+                >
+                  Ver clientes
+                </button>
+              )}
+            </div>
+            {crmFollowUps.length === 0 ? (
+              <p className="p-6 text-center text-xs text-[#6E7785]">
+                Todos os clientes recorrentes estão com retorno recente ou agendado.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#ECEFF3]">
+                {crmFollowUps.map((c) => {
+                  const msg = buildReturnReminderMessage(
+                    c.nomeCliente,
+                    c.veiculo,
+                    c.ultimaOsData,
+                    settings
+                  );
+                  const waUrl = buildWhatsAppUrl(c.telefone, msg);
+                  return (
+                    <div
+                      key={`${c.clientes_id}-${c.ultimaOsNumero}`}
+                      className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-[#9A5B13]">
+                            #{c.numero_cadastro}
+                          </span>
+                          <span className="truncate font-semibold text-[#111418]">
+                            {c.nomeCliente}
+                          </span>
+                          <span className="rounded bg-[#F0F2F5] px-1.5 py-0.5 text-[10px] font-medium text-[#525B67]">
+                            {c.motivo}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#6E7785]">
+                          {[c.veiculo, c.placa].filter(Boolean).join(' · ') || 'Veículo'} · Última OS{' '}
+                          {String(c.ultimaOsNumero).padStart(2, '0')} ({formatDateBR(c.ultimaOsData)})
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {canUseEditor && onCreateQuoteForFollowUp && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onCreateQuoteForFollowUp({
+                                customerName: c.nomeCliente,
+                                customerPhone: c.telefone,
+                                vehicleModel: c.veiculo,
+                                vehiclePlate: c.placa,
+                              })
+                            }
+                            title="Criar novo orçamento para este cliente"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#DCE0E6] bg-white px-2 py-1.5 text-[11px] font-medium text-[#111418] hover:bg-[#FAFBFD]"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>Orçamento</span>
+                          </button>
+                        )}
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0E7A46] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0B6338]"
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>WhatsApp</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Recent OS Table + Agendamentos Recentes */}
-      <section className="grid gap-6 lg:grid-cols-12">
+      <section className="grid min-w-0 gap-4 sm:gap-6 lg:grid-cols-12">
         {canViewOs && (
         <div
-          className={`overflow-hidden rounded-xl border border-[#E3E6EC] bg-white ${
+          className={`min-w-0 overflow-hidden rounded-xl border border-[#E3E6EC] bg-white ${
             hasPerm('agendamentos') ? 'lg:col-span-8' : 'lg:col-span-12'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-[#ECEFF3] bg-[#FAFBFD] px-5 py-3.5">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-[#111418]">Últimas Ordens de Serviço</h2>
               <p className="text-[11px] text-[#6E7785]">
-                Clique em qualquer OS para consultar todos os detalhes
+                Toque em qualquer OS para consultar todos os detalhes
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('os')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#9A5B13] hover:underline"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#9A5B13] hover:underline"
             >
               <span>Ver todas ({counts.osTotal})</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="overflow-x-auto">
+
+          {/* Mobile card list (no horizontal scroll needed on phones) */}
+          <div className="divide-y divide-[#ECEFF3] sm:hidden">
+            {recentOs.map((o) => (
+              <button
+                key={o.idOs}
+                type="button"
+                onClick={() => void handleOpenOs(o.idOs)}
+                className="flex w-full flex-col gap-1.5 px-4 py-3 text-left text-xs transition-colors hover:bg-[#FAFBFD]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 font-mono font-bold text-[#111418] tabular-nums">
+                      OS {String(o.numero_os ?? o.idOs).padStart(2, '0')}
+                    </span>
+                    <span
+                      className={`inline-block rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${getOsStatusBadge(
+                        o.status
+                      )}`}
+                    >
+                      {o.status}
+                    </span>
+                  </div>
+                  {canViewFinance && (
+                    <span className="shrink-0 font-mono font-semibold text-[#111418] tabular-nums">
+                      {formatBRL(o.valorTotal)}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate font-medium text-[#111418]">
+                  <span className="mr-1 font-mono text-[11px] font-semibold text-[#9A5B13] tabular-nums">
+                    #{o.numero_cadastro}
+                  </span>
+                  {o.nomeCliente}
+                </p>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E7785]">
+                  <span className="truncate">
+                    {o.veiculo || 'Veículo'}
+                    {o.placa ? ` · ${o.placa}` : ''}
+                  </span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {o.dataInicial ? formatDateBR(o.dataInicial) : '—'}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {/* Desktop/Tablet Table */}
+          <div className="hidden overflow-x-auto sm:block">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[#ECEFF3] text-[11px] text-[#6E7785]">
                   <th className="px-4 py-2.5 font-medium">OS</th>
                   <th className="px-4 py-2.5 font-medium">Data</th>
                   <th className="px-4 py-2.5 font-medium">Cliente</th>
-                  <th className="hidden px-4 py-2.5 font-medium sm:table-cell">Veículo / Placa</th>
+                  <th className="px-4 py-2.5 font-medium">Veículo / Placa</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
                   {canViewFinance && <th className="px-4 py-2.5 text-right font-medium">Total</th>}
                 </tr>
@@ -688,7 +990,7 @@ export function DashboardView({
                       </span>{' '}
                       <span className="font-medium text-[#111418]">{o.nomeCliente}</span>
                     </td>
-                    <td className="hidden max-w-[170px] truncate px-4 py-2.5 text-[#525B67] sm:table-cell">
+                    <td className="max-w-[170px] truncate px-4 py-2.5 text-[#525B67]">
                       {o.veiculo || '—'}
                       {o.placa ? (
                         <span className="ml-1.5 font-mono text-[11px] text-[#111418] tabular-nums">
@@ -721,16 +1023,16 @@ export function DashboardView({
         {/* Recent Agendamentos */}
         {hasPerm('agendamentos') && (
         <div
-          className={`flex flex-col overflow-hidden rounded-xl border border-[#E3E6EC] bg-white ${
+          className={`flex min-w-0 flex-col overflow-hidden rounded-xl border border-[#E3E6EC] bg-white ${
             canViewOs ? 'lg:col-span-4' : 'lg:col-span-12'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-[#ECEFF3] bg-[#FAFBFD] px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
             <h2 className="text-sm font-semibold text-[#111418]">Agendamentos recentes</h2>
             <button
               type="button"
               onClick={() => onNavigate('agendamentos')}
-              className="text-xs font-semibold text-[#9A5B13] hover:underline"
+              className="shrink-0 text-xs font-semibold text-[#9A5B13] hover:underline"
             >
               Ver todos
             </button>
@@ -742,7 +1044,7 @@ export function DashboardView({
               </p>
             ) : (
               recentAgendamentos.map((ag) => (
-                <div key={ag.id} className="space-y-1 px-4 py-3 text-xs">
+                <div key={ag.id} className="min-w-0 space-y-1 px-4 py-3 text-xs">
                   <div className="flex items-start justify-between gap-2">
                     <p className="min-w-0 truncate font-semibold text-[#111418]">
                       {ag.numero_cadastro !== null && (
@@ -780,12 +1082,12 @@ export function DashboardView({
       </section>
 
       {/* Bottom Row: Top Services + Próximas Manutenções */}
-      <section className="grid gap-6 lg:grid-cols-2">
-        <div className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
-          <div className="flex items-center justify-between border-b border-[#ECEFF3] bg-[#FAFBFD] px-5 py-3.5">
+      <section className="grid min-w-0 gap-4 sm:gap-6 lg:grid-cols-2">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#111418]">
-              <Wrench className="h-4 w-4 text-[#9A5B13]" />
-              Serviços mais realizados
+              <Wrench className="h-4 w-4 shrink-0 text-[#9A5B13]" />
+              <span>Serviços mais realizados</span>
             </h2>
             <span className="text-[11px] text-[#6E7785]">Base servicos_os</span>
           </div>
@@ -793,15 +1095,15 @@ export function DashboardView({
             {topServices.map((s, idx) => (
               <div
                 key={s.nome}
-                className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs"
+                className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs sm:px-5"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="font-mono text-[11px] font-semibold text-[#6E7785] tabular-nums">
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-[#6E7785] tabular-nums">
                     {String(idx + 1).padStart(2, '0')}
                   </span>
                   <span className="truncate font-medium text-[#111418]">{s.nome}</span>
                 </div>
-                <div className="flex shrink-0 items-center gap-4 font-mono tabular-nums">
+                <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums sm:gap-4">
                   <span className="text-[11px] text-[#6E7785]">{s.qtd}x</span>
                   {canViewFinance && (
                     <span className="font-semibold text-[#111418]">{formatBRL(s.total)}</span>
@@ -812,11 +1114,11 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
-          <div className="flex items-center justify-between border-b border-[#ECEFF3] bg-[#FAFBFD] px-5 py-3.5">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:px-5 sm:py-3.5">
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#111418]">
-              <CalendarClock className="h-4 w-4 text-[#9A5B13]" />
-              Manutenções programadas (OS)
+              <CalendarClock className="h-4 w-4 shrink-0 text-[#9A5B13]" />
+              <span>Manutenções programadas (OS)</span>
             </h2>
             <span className="text-[11px] text-[#6E7785]">proxima_data_manutencao</span>
           </div>
@@ -832,7 +1134,7 @@ export function DashboardView({
                   type="button"
                   disabled={!canViewOs}
                   onClick={() => canViewOs && void handleOpenOs(m.idOs)}
-                  className={`flex w-full items-center justify-between gap-3 px-5 py-2.5 text-left text-xs transition-colors ${
+                  className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-xs transition-colors sm:px-5 ${
                     canViewOs ? 'hover:bg-[#FAFBFD]' : 'cursor-default'
                   }`}
                 >
@@ -867,6 +1169,7 @@ export function DashboardView({
           loading={osLoading}
           error={osError}
           canViewFinance={canViewFinance}
+          settings={settings}
           onClose={() => setSelectedOsId(null)}
           onOpenInEditor={
             canUseEditor

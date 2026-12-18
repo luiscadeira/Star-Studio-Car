@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActiveView,
   Appointment,
@@ -15,8 +15,10 @@ import {
 import {
   type DbDashboardData,
   type DbEmitente,
+  fetchAppSettings,
   fetchDashboard,
   fetchEmitente,
+  saveAppSettings,
   updateEmitente,
 } from './utils/starModulesApi';
 import {
@@ -59,8 +61,12 @@ import { FinanceView } from './components/FinanceView';
 import { ServicesCatalogView } from './components/ServicesCatalogView';
 import { StudioSettingsView } from './components/StudioSettingsView';
 import { UsersView } from './components/UsersView';
+import { ReportsHubView } from './components/ReportsHubView';
+import { ClientPortalView } from './components/ClientPortalView';
+import { AdminClientAreaView } from './components/AdminClientAreaView';
 import { ServiceOrderVoucher } from './components/ServiceOrderVoucher';
 import { ImportMessageModal } from './components/ImportMessageModal';
+import { PublicQuoteView } from './components/PublicQuoteView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   CalendarClock,
@@ -69,6 +75,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   ExternalLink,
+  FileText,
   Home,
   KeyRound,
   ListChecks,
@@ -81,6 +88,7 @@ import {
   Settings,
   Shield,
   Sun,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -150,10 +158,13 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   agendamentos: 'Agendamentos',
   os: 'Ordens de Serviço',
   lancamentos: 'Lançamentos',
-  editor: 'Comprovante / WhatsApp',
+  editor: 'Orçamento',
   agenda: 'Agenda',
   financeiro: 'Financeiro',
   servicos: 'Serviços',
+  relatorios: 'Relatórios',
+  'relatorio-mei': 'Relatório MEI',
+  'area-cliente': 'Área do Cliente',
   configuracoes: 'Configurações',
   usuarios: 'Usuários',
 };
@@ -201,6 +212,19 @@ function canAccessView(user: AuthUserProfile | null, view: ActiveView): boolean 
       return p.editor;
     case 'servicos':
       return p.servicos;
+    case 'relatorios':
+      return (
+        p.clientes ||
+        p.produtos ||
+        p.servicos ||
+        p.os ||
+        p.editor ||
+        (p.lancamentos && p.verFinanceiro)
+      );
+    case 'relatorio-mei':
+      return p.lancamentos && p.verFinanceiro;
+    case 'area-cliente':
+      return p.clientes || p.usuarios;
     case 'configuracoes':
       return p.configuracoes;
     case 'usuarios':
@@ -245,7 +269,7 @@ function buildBlankAppointment(
   }
 ): Appointment {
   const now = new Date().toISOString();
-  const recordType = prefill?.recordType ?? 'agendamento';
+  const recordType = prefill?.recordType ?? 'orcamento';
   return {
     id: `apt-${Date.now()}`,
     recordType,
@@ -364,6 +388,10 @@ export default function App() {
   }, [isDark]);
 
   const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
+  const [clientPortalMode, setClientPortalMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('area')?.toLowerCase() === 'cliente';
+  });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [loginStudioName, setLoginStudioName] = useState<string>(
     () => settings.studioName || 'STAR STUDIO CAR'
@@ -504,13 +532,19 @@ export default function App() {
           // Fallback silently offline
         });
     }
-    fetchEmitente()
-      .then((em) => {
-        if (active) applyEmitenteToSettings(em);
-      })
-      .catch(() => {
-        // Keep current local settings if offline
-      });
+    Promise.allSettled([fetchAppSettings(), fetchEmitente()]).then(([cfgRes, emRes]) => {
+      if (!active) return;
+      if (cfgRes.status === 'fulfilled' && cfgRes.value.settings) {
+        const remote = cfgRes.value.settings as Partial<StudioSettings>;
+        setSettings((prev) => ({
+          ...prev,
+          ...remote,
+        }));
+      }
+      if (emRes.status === 'fulfilled') {
+        applyEmitenteToSettings(emRes.value);
+      }
+    });
     return () => {
       active = false;
     };
@@ -1076,10 +1110,27 @@ export default function App() {
     showToast('Tabela padrão restaurada');
   }, [showToast]);
 
-  // Settings & backup handlers
-  const handleSettingsChange = useCallback((patch: Partial<StudioSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
+  // Settings & backup handlers (synchronized with SQLite app_config for App + Desktop)
+  const settingsSyncTimerRef = useRef<number | null>(null);
+  const handleSettingsChange = useCallback(
+    (patch: Partial<StudioSettings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (authUser && (authUser.isAdmin || (authUser.permissions.configuracoes && authUser.permissions.criarEditar))) {
+          if (settingsSyncTimerRef.current !== null) {
+            window.clearTimeout(settingsSyncTimerRef.current);
+          }
+          settingsSyncTimerRef.current = window.setTimeout(() => {
+            void saveAppSettings(next as unknown as Record<string, unknown>).catch(() => {
+              // Keeps localStorage copy if momentarily offline
+            });
+          }, 500);
+        }
+        return next;
+      });
+    },
+    [authUser]
+  );
 
   const handleExportBackup = useCallback(() => {
     const payload = {
@@ -1193,13 +1244,20 @@ export default function App() {
   );
 
   const allUtilityNavItems: NavItem[] = [
-    { id: 'editor', label: 'Comprovante / Zap', icon: ClipboardCheck },
+    {
+      id: 'editor',
+      label: 'Orçamento',
+      icon: ClipboardCheck,
+      count: dbCounts?.orcamentosPendentes ?? dbCounts?.orcamentos,
+    },
     {
       id: 'servicos',
       label: 'Serviços',
       icon: ListChecks,
       count: services.filter((s) => s.active).length,
     },
+    { id: 'relatorios', label: 'Relatórios', icon: FileText },
+    { id: 'area-cliente', label: 'Área do Cliente', icon: UserCheck },
     { id: 'configuracoes', label: 'Configurações', icon: Settings },
     { id: 'usuarios', label: 'Usuários', icon: Shield },
   ];
@@ -1216,6 +1274,36 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const publicQuoteToken = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const raw = new URLSearchParams(window.location.search).get('orcamento')?.trim().toLowerCase() ?? '';
+    return /^[a-f0-9]{32}$/.test(raw) ? raw : '';
+  }, []);
+
+  if (publicQuoteToken) {
+    return <PublicQuoteView token={publicQuoteToken} />;
+  }
+
+  if (clientPortalMode && !authUser) {
+    return (
+      <ClientPortalView
+        studioNameFallback={settings.studioName || loginStudioName}
+        logoSrc={settings.logoDataUrl || settings.appIconDataUrl}
+        isDark={isDark}
+        onToggleDarkMode={handleToggleDarkMode}
+        allowBackToAdmin
+        onSwitchToAdminLogin={() => {
+          setClientPortalMode(false);
+          if (typeof window !== 'undefined' && window.location.search.includes('area=cliente')) {
+            const u = new URL(window.location.href);
+            u.searchParams.delete('area');
+            window.history.replaceState({}, '', u.toString());
+          }
+        }}
+      />
+    );
+  }
+
   if (!authUser) {
     return (
       <>
@@ -1224,6 +1312,7 @@ export default function App() {
           logoSrc={settings.logoDataUrl || settings.appIconDataUrl}
           isDark={isDark}
           onToggleDarkMode={handleToggleDarkMode}
+          onOpenClientArea={() => setClientPortalMode(true)}
           onAuthenticated={(user) => {
             setAuthUser(user);
             setActiveView(getDefaultViewForUser(user));
@@ -1250,7 +1339,7 @@ export default function App() {
 
   return (
     <>
-      <div className="no-print flex min-h-screen bg-[#F5F6F8] text-[#111418]">
+      <div className="no-print flex min-h-screen w-full overflow-x-clip bg-[#F5F6F8] text-[#111418]">
         {/* Mobile sidebar backdrop */}
         {mobileMenuOpen && (
           <div
@@ -1262,7 +1351,7 @@ export default function App() {
 
         {/* Sidebar Navigation (248px desktop) */}
         <aside
-          className={`fixed inset-y-0 left-0 z-50 flex w-[248px] shrink-0 flex-col border-r border-[#E3E6EC] bg-white transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+          className={`fixed inset-y-0 left-0 z-50 flex w-[248px] max-w-[85vw] shrink-0 flex-col border-r border-[#E3E6EC] bg-white transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-w-none lg:translate-x-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
@@ -1436,8 +1525,8 @@ export default function App() {
         {/* Main Workspace Area */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Top Header Bar — strict single-row contract: Breadcrumb left, 1 primary action right */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-[#E3E6EC] bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
-            <div className="flex min-w-0 items-center gap-3">
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-[#E3E6EC] bg-white/95 px-3 backdrop-blur-xs sm:gap-4 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -1455,9 +1544,7 @@ export default function App() {
                   /
                 </span>
                 <span className="truncate whitespace-nowrap font-medium text-[#111418]">
-                  {activeView === 'editor' && draft.recordType === 'orcamento'
-                    ? 'Orçamento'
-                    : VIEW_TITLES[activeView]}
+                  {VIEW_TITLES[activeView]}
                 </span>
                 {activeView === 'editor' && draft.vehiclePlate && (
                   <>
@@ -1472,7 +1559,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={handleToggleDarkMode}
@@ -1502,21 +1589,31 @@ export default function App() {
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span className="sm:hidden">Novo</span>
-                  <span className="hidden sm:inline">Novo agendamento</span>
+                  <span className="hidden sm:inline">Novo orçamento</span>
                 </button>
               )}
             </div>
           </header>
 
           {/* Content Viewport */}
-          <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <main className="mx-auto w-full min-w-0 max-w-[1320px] flex-1 px-3 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:px-8">
             {activeView === 'inicio' && canAccessView(authUser, 'inicio') && (
               <DashboardView
                 permissions={userPerms ?? undefined}
                 isAdmin={isAdminUser}
+                settings={settings}
                 onNavigate={handleSelectNav}
                 onOpenDbOsInEditor={handleOpenDbOsInEditor}
                 onCreateNewVoucher={handleCreateNew}
+                onCreateQuoteForFollowUp={(prefill) =>
+                  createFreshForDate(todayISO(), {
+                    customerName: prefill.customerName,
+                    customerPhone: prefill.customerPhone,
+                    vehicleModel: prefill.vehicleModel,
+                    vehiclePlate: prefill.vehiclePlate,
+                    recordType: 'orcamento',
+                  })
+                }
                 onCountsLoaded={setDbCounts}
               />
             )}
@@ -1559,7 +1656,7 @@ export default function App() {
                     activeAppointmentId={draft.id}
                     onEdit={handleEditFromAgenda}
                     onCreateNew={handleCreateNew}
-                    onCreateForDate={(iso) => createFreshForDate(iso)}
+                    onCreateForDate={(iso) => createFreshForDate(iso, { recordType: 'agendamento' })}
                     onDuplicate={handleDuplicateAppointment}
                     onConvertQuote={handleConvertQuoteById}
                     onDelete={handleDeleteAppointment}
@@ -1576,6 +1673,8 @@ export default function App() {
                 canCreateEdit={canCreateEdit}
                 canViewFinance={canViewFinance}
                 canUseEditor={canUseEditor}
+                settings={settings}
+                emitente={dbEmitente}
                 onOpenDbOsInEditor={handleOpenDbOsInEditor}
                 onNotify={showToast}
                 onDataChanged={refreshDbCounts}
@@ -1614,11 +1713,19 @@ export default function App() {
                 settings={settings}
                 hasUnsavedChanges={hasUnsavedChanges}
                 isExistingInAgenda={Boolean(savedMatch)}
+                canCreateEdit={canCreateEdit}
+                canDelete={canDelete}
+                canViewFinance={canViewFinance}
+                canViewOs={canViewOs}
                 onChange={handleDraftChange}
                 onRecordTypeChange={handleRecordTypeChange}
                 onConvertQuote={handleConvertCurrentDraftQuote}
                 onSave={handleSaveDraft}
+                onNewQuote={handleCreateNew}
                 onSelectAppointment={handleEditFromAgenda}
+                onOpenDbOsInEditor={handleOpenDbOsInEditor}
+                onNavigateToView={handleSelectNav}
+                onDataChanged={refreshDbCounts}
                 onOpenImportModal={() => setImportModalOpen(true)}
                 onCopyText={copyText}
                 onNotify={showToast}
@@ -1632,7 +1739,7 @@ export default function App() {
                 activeAppointmentId={draft.id}
                 onEdit={handleEditFromAgenda}
                 onCreateNew={handleCreateNew}
-                onCreateForDate={(iso) => createFreshForDate(iso)}
+                onCreateForDate={(iso) => createFreshForDate(iso, { recordType: 'agendamento' })}
                 onDuplicate={handleDuplicateAppointment}
                 onConvertQuote={handleConvertQuoteById}
                 onDelete={handleDeleteAppointment}
@@ -1686,6 +1793,28 @@ export default function App() {
                 onUpdate={handleUpdateService}
                 onDelete={handleDeleteService}
                 onRestoreDefaults={handleRestoreDefaultServices}
+                onNotify={showToast}
+              />
+            )}
+
+            {(activeView === 'relatorios' || activeView === 'relatorio-mei') &&
+              canAccessView(authUser, activeView) && (
+                <ReportsHubView
+                  permissions={userPerms ?? undefined}
+                  isAdmin={isAdminUser}
+                  canViewFinance={canViewFinance}
+                  initialTab={activeView === 'relatorio-mei' ? 'mei' : undefined}
+                  onNotify={showToast}
+                />
+              )}
+
+            {activeView === 'area-cliente' && canAccessView(authUser, 'area-cliente') && (
+              <AdminClientAreaView
+                canCreateEdit={canCreateEdit}
+                canViewFinance={canViewFinance}
+                onNotify={showToast}
+                onDataChanged={refreshDbCounts}
+                onCopyText={copyText}
               />
             )}
 

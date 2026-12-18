@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PaymentMethod, PixKeyType, StudioSettings, ThemeMode } from '../types';
 import type { DbEmitente } from '../utils/starModulesApi';
+import { type DbExportArtifact, downloadDbArtifact } from '../utils/starDbApi';
 import {
   DEFAULT_STUDIO_SETTINGS,
   PAYMENT_METHOD_LABELS,
@@ -1378,15 +1379,15 @@ export function StudioSettingsView({
               </div>
             </div>
 
-            {/* Aplicativo e ícone no celular (PWA) */}
+            {/* Aplicativo e acesso Desktop (PWA) */}
             <div className="space-y-4 p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-medium text-[#111418]">
-                    Aplicativo e ícone no celular (PWA)
+                    Aplicativo no Celular e Acesso Desktop
                   </h3>
                   <p className="mt-0.5 text-xs text-[#6E7785]">
-                    Envie a imagem do ícone da tela inicial e salve o app no Android ou iPhone.
+                    Envie o ícone da tela inicial e instale no Android, iPhone ou computador (Windows/Mac) usando o mesmo banco de dados.
                   </p>
                 </div>
                 <PWAInstallButton
@@ -1989,53 +1990,106 @@ export function StudioSettingsView({
         )}
       </section>
 
-      {/* 05. BACKUP LOCAL */}
+      {/* 05. BANCO COMPARTILHADO (APP & DESKTOP) E BACKUP */}
       {(canCreateEdit || canExportSql) && (
         <section className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
           <SettingsAccordionHeader
             number="05."
-            title="Backup local"
-            summary="Exportar ou restaurar agenda, orçamentos, despesas, serviços e configurações em JSON"
+            title="Banco Compartilhado (App & Desktop) e Backup"
+            summary="Sincronização ao vivo entre Celular e Desktop, exportação SQLite/MySQL e backup JSON"
             isOpen={openSections.backup}
             onToggle={() => toggleSection('backup')}
           />
 
           {openSections.backup && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECEFF3] bg-[#FAFBFD] p-5 sm:p-6">
-              <p className="text-xs text-[#525B67]">
-                Exporte ou restaure agenda, orçamentos, despesas, tabela de serviços e configurações
-                do emitente.
-              </p>
-              <div className="flex items-center gap-2">
-                {canCreateEdit && (
-                  <>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="application/json,.json"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
+            <div className="divide-y divide-[#ECEFF3] border-t border-[#ECEFF3]">
+              {canExportSql && (
+                <div className="flex flex-col gap-3 bg-white p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+                  <div className="space-y-1">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111418]">
+                      <Database className="h-4 w-4 text-[#0E7A46]" />
+                      Banco SQL Centralizado (Celular + Desktop)
+                    </p>
+                    <p className="text-xs text-[#525B67]">
+                      Clientes, veículos, OS, agendamentos, orçamentos, insumos e configurações são gravados no mesmo banco SQLite em tempo real. Exporte para backup físico ou sincronização com sistema Desktop MySQL:
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={async () => {
+                        try {
+                          const file = await downloadDbArtifact('desktop-sync-sql');
+                          onNotify?.(`Script Desktop gerado: ${file}`);
+                        } catch (err) {
+                          onNotify?.(
+                            err instanceof Error ? err.message : 'Erro ao exportar SQL Desktop.',
+                            true
+                          );
+                        }
+                      }}
+                      className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg bg-[#0E7A46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B6338]"
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      Sincronizar Desktop (.sql)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const file = await downloadDbArtifact('live-sqlite');
+                          onNotify?.(`Snapshot SQLite baixado: ${file}`);
+                        } catch (err) {
+                          onNotify?.(
+                            err instanceof Error ? err.message : 'Erro ao baixar banco SQLite.',
+                            true
+                          );
+                        }
+                      }}
                       className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3.5 py-2 text-xs font-medium text-[#111418] hover:bg-[#F3F5F8]"
                     >
-                      <Upload className="h-3.5 w-3.5" />
-                      Importar JSON
+                      <Download className="h-3.5 w-3.5" />
+                      Banco SQLite (.sqlite)
                     </button>
-                  </>
-                )}
-                {canExportSql && (
-                  <button
-                    type="button"
-                    onClick={onExportBackup}
-                    className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#232932]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Exportar JSON
-                  </button>
-                )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFD] p-5 sm:p-6">
+                <p className="text-xs text-[#525B67]">
+                  Exporte ou restaure configurações, tabela rápida e rascunhos locais em JSON.
+                </p>
+                <div className="flex items-center gap-2">
+                  {canCreateEdit && (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        onChange={handleFileChange}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3.5 py-2 text-xs font-medium text-[#111418] hover:bg-[#F3F5F8]"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Importar JSON
+                      </button>
+                    </>
+                  )}
+                  {canExportSql && (
+                    <button
+                      type="button"
+                      onClick={onExportBackup}
+                      className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#232932]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Exportar JSON
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

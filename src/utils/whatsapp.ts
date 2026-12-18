@@ -65,10 +65,25 @@ export function formatDuration(totalMin: number): string {
 }
 
 export function calculateTotals(appointment: Appointment) {
-  const totalCard = appointment.services.reduce((sum, s) => sum + (Number(s.priceCard) || 0), 0);
-  const catalogPix = appointment.services.reduce((sum, s) => sum + (Number(s.pricePix) || 0), 0);
+  const grossCard = appointment.services.reduce(
+    (sum, s) => sum + (Number(s.priceCard) || 0) * Math.max(1, Number(s.quantity) || 1),
+    0
+  );
+  const catalogPix = appointment.services.reduce(
+    (sum, s) => sum + (Number(s.pricePix) || 0) * Math.max(1, Number(s.quantity) || 1),
+    0
+  );
 
-  let totalPix = catalogPix;
+  const rawDiscount = Math.max(0, Number(appointment.discount) || 0);
+  const discAmt =
+    rawDiscount > 0
+      ? appointment.discountType === 'porcento'
+        ? Math.min(grossCard, Number(((grossCard * rawDiscount) / 100).toFixed(2)))
+        : Math.min(grossCard, rawDiscount)
+      : 0;
+  const totalCard = Math.max(0, Number((grossCard - discAmt).toFixed(2)));
+
+  let totalPix = Math.max(0, Number((catalogPix - discAmt).toFixed(2)));
   if (appointment.pixMode === 'percent') {
     const pct = Math.min(90, Math.max(0, Number(appointment.pixDiscountPercent) || 0));
     totalPix = Math.max(0, Number((totalCard * (1 - pct / 100)).toFixed(2)));
@@ -108,11 +123,18 @@ export function composeInspectionSentence(tags: string[]): string {
   return `${normalized.slice(0, -1).join(', ')} e ${normalized[normalized.length - 1]}.`;
 }
 
+export function buildPublicQuoteLink(token?: string | null): string {
+  const clean = String(token || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(clean) || typeof window === 'undefined') return '';
+  return `${window.location.origin}/?orcamento=${clean}`;
+}
+
 export function buildWhatsAppMessage(
   appointment: Appointment,
   settings: StudioSettings,
   template: MessageTemplateType = 'confirmacao',
-  includeZoneDetails = false
+  includeZoneDetails = false,
+  publicQuoteToken?: string | null
 ): string {
   const { totalCard, totalPix, installments, installmentValue } = calculateTotals(appointment);
   const name = appointment.customerName.trim() || 'Cliente';
@@ -124,10 +146,17 @@ export function buildWhatsAppMessage(
   const plate = appointment.vehiclePlate.trim() || 'A informar';
   const dateStr = formatDateBR(appointment.date);
   const timeStr = formatTimeBR(appointment.time);
+  const publicLink = buildPublicQuoteLink(publicQuoteToken);
 
   const serviceLines =
     appointment.services.length > 0
-      ? appointment.services.map((s) => `• ${s.name} — ${formatBRL(s.priceCard)}`).join('\n')
+      ? appointment.services
+          .map((s) => {
+            const qty = Math.max(1, Number(s.quantity) || 1);
+            const lineTotal = (Number(s.priceCard) || 0) * qty;
+            return `• ${qty > 1 ? `${qty}x ` : ''}${s.name} — ${formatBRL(lineTotal)}`;
+          })
+          .join('\n')
       : '• Nenhum serviço selecionado';
 
   let inspectionText = appointment.inspectionNotes.trim();
@@ -159,6 +188,9 @@ export function buildWhatsAppMessage(
     'Agradecemos pela preferência! Será um prazer cuidar do seu veículo.';
 
   if (template === 'orcamento') {
+    const approvalLines = publicLink
+      ? ['', '✅ *Aprove seu orçamento online (1 clique):', publicLink]
+      : [];
     const lines = [
       `🚘 *${studio}*`,
       '',
@@ -168,7 +200,7 @@ export function buildWhatsAppMessage(
       '',
       `🚗 *Veículo:* ${vehicle}`,
       `🔖 *Placa:* ${plate}`,
-      `📅 *Data:* ${dateStr}`,
+      `📅 *Data:* ${dateStr}${appointment.time ? ` às ${timeStr}` : ''}`,
       '',
       '*SERVIÇOS CONTRATADOS:*',
       '',
@@ -180,6 +212,7 @@ export function buildWhatsAppMessage(
       '',
       `💠 *No Pix:* ${formatBRL(totalPix)}`,
       ...pixKeyLines,
+      ...approvalLines,
       '',
       '━━━━━━━━━━━━━━━━━━',
       '',
@@ -294,6 +327,43 @@ export function buildWhatsAppMessage(
   return lines.join('\n');
 }
 
+export function buildQuoteFollowUpMessage(params: {
+  numeroOrcamento: number;
+  customerName: string;
+  vehicleModel: string;
+  plate?: string;
+  validadeIso?: string | null;
+  valorTotal: number;
+  publicToken?: string | null;
+  settings: StudioSettings;
+}): string {
+  const studio = params.settings.studioName.trim() || 'STAR STUDIO CAR';
+  const attendant = params.settings.attendantName.trim() || 'Luis';
+  const firstName = params.customerName.trim().split(/\s+/)[0] || 'Cliente';
+  const orcCode = `ORC-${String(params.numeroOrcamento).padStart(2, '0')}`;
+  const veh = [params.vehicleModel.trim() || 'seu veículo', params.plate?.trim()]
+    .filter(Boolean)
+    .join(' · ');
+  const valStr = params.validadeIso ? formatDateBR(params.validadeIso) : '';
+  const link = buildPublicQuoteLink(params.publicToken);
+
+  const lines = [
+    `Olá, *${firstName}*! 👋`,
+    '',
+    `Passando para acompanhar o seu orçamento *${orcCode}* (${veh}) na *${studio}*.`,
+    valStr ? `📅 *Validade:* ${valStr}` : '',
+    `💰 *Valor previsto:* ${formatBRL(params.valorTotal)}`,
+    '',
+    link
+      ? `Você pode revisar e aprovar com 1 clique pelo link abaixo:\n${link}`
+      : 'Ficou com alguma dúvida ou gostaria de reservar um horário?',
+    '',
+    `*${attendant} – ${studio}* 🚗`,
+  ].filter((x, i, arr) => !(x === '' && arr[i - 1] === ''));
+
+  return lines.join('\n');
+}
+
 export function buildReturnReminderMessage(
   customerName: string,
   vehicleModel: string,
@@ -332,6 +402,63 @@ export function buildWhatsAppUrl(phone: string, message: string): string {
     return `https://wa.me/${withCountry}?text=${encoded}`;
   }
   return `https://wa.me/?text=${encoded}`;
+}
+
+export function buildPortalWhatsAppInviteMessage(params: {
+  clienteNome: string;
+  portalUrl: string;
+  studioName?: string;
+  email?: string;
+  senhaInicial?: string;
+  hasPortal?: boolean;
+}): string {
+  const firstName = params.clienteNome.trim().split(/\s+/)[0] || 'Cliente';
+  const studio = (params.studioName || '').trim() || 'STAR STUDIO CAR';
+  const lines = [
+    `Olá, *${firstName}*! 👋`,
+    '',
+    `Agora você tem acesso à *Área do Cliente da ${studio}* para acompanhar seus veículos, histórico de serviços, fotos do Antes e Depois, orçamentos e agendamentos.`,
+    '',
+    `🔗 *Acesse por este link:*`,
+    params.portalUrl,
+  ];
+
+  if (params.hasPortal && params.email && params.senhaInicial) {
+    lines.push(
+      '',
+      '🔐 *Seus dados de primeiro acesso:*',
+      `• E-mail: ${params.email}`,
+      `• Senha provisória: *${params.senhaInicial}*`,
+      '_(Após entrar, você pode alterar sua senha em "Alterar Senha".)_'
+    );
+  } else if (params.hasPortal && params.email) {
+    lines.push(
+      '',
+      `🔐 *Seu e-mail de acesso:* ${params.email}`,
+      'Se ainda não definiu ou esqueceu sua senha, clique em *"Esqueci minha senha"* na tela de login para criar uma nova na hora.'
+    );
+  } else {
+    lines.push(
+      '',
+      '✅ Para entrar, clique em *"Ainda não sou cliente / Criar minha conta"* e preencha seus dados — seu histórico do estúdio será vinculado automaticamente!'
+    );
+  }
+
+  lines.push('', `Equipe *${studio}* 🚗✨`);
+  return lines.join('\n');
+}
+
+export function buildPortalWhatsAppInviteUrl(params: {
+  phone?: string;
+  clienteNome: string;
+  portalUrl: string;
+  studioName?: string;
+  email?: string;
+  senhaInicial?: string;
+  hasPortal?: boolean;
+}): string {
+  const msg = buildPortalWhatsAppInviteMessage(params);
+  return buildWhatsAppUrl(params.phone || '', msg);
 }
 
 function parseBRLNumber(raw: string): number {

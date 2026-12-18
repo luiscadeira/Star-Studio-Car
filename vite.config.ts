@@ -23,7 +23,7 @@ export default defineConfig(() => {
           theme_color: '#111418',
           background_color: '#F5F6F8',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           lang: 'pt-BR',
           start_url: '/',
           scope: '/',
@@ -65,6 +65,7 @@ export default defineConfig(() => {
             /^\/favicon\.ico/,
           ],
           cleanupOutdatedCaches: true,
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           clientsClaim: true,
           skipWaiting: true,
           runtimeCaching: [

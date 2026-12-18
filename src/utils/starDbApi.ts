@@ -18,7 +18,13 @@ export type DbClientFilter =
 
 export type DbClientSort = 'numero' | 'nome' | 'data' | 'os' | 'ultima_os';
 
-export type DbExportArtifact = 'migration' | 'updated-sql' | 'backup-sql' | 'report-json';
+export type DbExportArtifact =
+  | 'migration'
+  | 'updated-sql'
+  | 'backup-sql'
+  | 'report-json'
+  | 'live-sqlite'
+  | 'desktop-sync-sql';
 
 export interface CreateDbClientInput {
   nomeCliente: string;
@@ -163,6 +169,8 @@ const ARTIFACT_FILENAMES: Record<DbExportArtifact, string> = {
   'updated-sql': 'star_08.12.2026_atualizado.sql',
   'backup-sql': 'star_08.12.2026_backup_original.sql',
   'report-json': 'relatorio_validacao_clientes_os.json',
+  'live-sqlite': 'star_studio_car_atual.sqlite',
+  'desktop-sync-sql': 'star_desktop_sync_atual.sql',
 };
 
 export async function downloadDbArtifact(artifact: DbExportArtifact): Promise<string> {
@@ -175,7 +183,9 @@ export async function downloadDbArtifact(artifact: DbExportArtifact): Promise<st
     throw new Error('Falha ao baixar arquivo do banco de dados.');
   }
   const blob = await res.blob();
-  const filename = ARTIFACT_FILENAMES[artifact];
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^\";]+)/i);
+  const filename = (match?.[1] ? decodeURIComponent(match[1]).replace(/["']/g, '') : '') || ARTIFACT_FILENAMES[artifact];
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

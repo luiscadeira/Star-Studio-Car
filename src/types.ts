@@ -45,8 +45,10 @@ export interface StudioService {
 
 export interface SelectedServiceItem {
   serviceId: string;
+  dbServiceId?: number;
   name: string;
   category: ServiceCategory;
+  quantity?: number;
   priceCard: number;
   pricePix: number;
   isCustom?: boolean;
@@ -86,6 +88,8 @@ export interface Appointment {
   pixMode: PixPricingMode;
   pixDiscountPercent: number;
   pixManualValue: number;
+  discount?: number;
+  discountType?: 'real' | 'porcento';
   paymentStatus: PaymentStatus;
   paymentMethod: PaymentMethod;
   amountPaid: number;
@@ -164,6 +168,9 @@ export type ActiveView =
   | 'agenda'
   | 'financeiro'
   | 'servicos'
+  | 'relatorios'
+  | 'relatorio-mei'
+  | 'area-cliente'
   | 'configuracoes'
   | 'usuarios';
 
@@ -426,6 +433,7 @@ export interface DbOsDetail {
     categoria: string;
     caminho: string;
     dataCadastro: string | null;
+    hasFile?: boolean;
   }>;
   anexos: Array<{
     idAnexos: number;

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { DbOsDetail } from '../types';
+import type { DbOsDetail, StudioSettings } from '../types';
 import {
+  type DbEmitente,
   type DbLookupOptions,
   type DbOsListRow,
+  type DbVehicleHistory,
   createOs,
   fetchLookups,
   fetchOsList,
+  fetchVehicleHistory,
   updateOsStatus,
 } from '../utils/starModulesApi';
 import { fetchDbOsDetail } from '../utils/starDbApi';
@@ -13,10 +16,13 @@ import { formatBRL, formatDateBR } from '../utils/whatsapp';
 import { OsDetailModal } from './OsDetailModal';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ClipboardList,
   Eye,
+  History,
+  Package,
   Plus,
   Search,
   Trash2,
@@ -27,6 +33,8 @@ interface ServiceOrdersViewProps {
   canCreateEdit?: boolean;
   canViewFinance?: boolean;
   canUseEditor?: boolean;
+  settings?: StudioSettings;
+  emitente?: DbEmitente | null;
   onOpenDbOsInEditor: (os: DbOsDetail) => void;
   onNotify: (message: string, isError?: boolean) => void;
   onDataChanged?: () => void;
@@ -83,10 +91,20 @@ interface DraftOsServiceItem {
   preco: number;
 }
 
+interface DraftOsProductItem {
+  key: string;
+  produtos_id: number;
+  descricao: string;
+  unidade: string;
+  quantidade: number;
+}
+
 export function ServiceOrdersView({
   canCreateEdit = true,
   canViewFinance = true,
   canUseEditor = true,
+  settings,
+  emitente,
   onOpenDbOsInEditor,
   onNotify,
   onDataChanged,
@@ -134,6 +152,10 @@ export function ServiceOrdersView({
   const [faturado, setFaturado] = useState(false);
   const [pickedServiceId, setPickedServiceId] = useState('');
   const [items, setItems] = useState<DraftOsServiceItem[]>([]);
+  const [pickedProductId, setPickedProductId] = useState('');
+  const [extraProducts, setExtraProducts] = useState<DraftOsProductItem[]>([]);
+  const [vehicleHistory, setVehicleHistory] = useState<DbVehicleHistory | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [manualValor, setManualValor] = useState('0');
   const [desconto, setDesconto] = useState('0');
   const [tipoDesconto, setTipoDesconto] = useState<'real' | 'porcento'>('real');
@@ -222,6 +244,9 @@ export function ServiceOrdersView({
     setFaturado(false);
     setPickedServiceId('');
     setItems([]);
+    setPickedProductId('');
+    setExtraProducts([]);
+    setVehicleHistory(null);
     setManualValor('0');
     setDesconto('0');
     setTipoDesconto('real');
@@ -255,6 +280,30 @@ export function ServiceOrdersView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [createOpen]);
+
+  useEffect(() => {
+    const cid = Number(idCarros);
+    if (!createOpen || !cid || cid <= 0) {
+      setVehicleHistory(null);
+      setHistoryLoading(false);
+      return;
+    }
+    let active = true;
+    setHistoryLoading(true);
+    void fetchVehicleHistory({ idCarros: cid })
+      .then((hist) => {
+        if (active) setVehicleHistory(hist);
+      })
+      .catch(() => {
+        if (active) setVehicleHistory(null);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [createOpen, idCarros]);
 
   const filteredClients = useMemo(() => {
     const list = lookups?.clientes ?? [];
@@ -292,6 +341,24 @@ export function ServiceOrdersView({
     setPickedServiceId('');
   };
 
+  const handleAddProductItem = () => {
+    const pid = Number(pickedProductId);
+    if (!pid || !lookups) return;
+    const prod = lookups.produtos.find((p) => p.idProdutos === pid);
+    if (!prod) return;
+    setExtraProducts((prev) => [
+      ...prev,
+      {
+        key: `${pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        produtos_id: prod.idProdutos,
+        descricao: prod.descricao,
+        unidade: prod.unidade || 'UN',
+        quantidade: 1,
+      },
+    ]);
+    setPickedProductId('');
+  };
+
   const grossTotal =
     items.length > 0
       ? items.reduce((s, it) => s + it.quantidade * it.preco, 0)
@@ -326,6 +393,10 @@ export function ServiceOrdersView({
           servico: it.nome,
           quantidade: it.quantidade,
           preco: it.preco,
+        })),
+        produtos: extraProducts.map((p) => ({
+          produtos_id: p.produtos_id,
+          quantidade: p.quantidade,
         })),
         valorTotal: items.length === 0 ? grossTotal : undefined,
         desconto: descNum,
@@ -665,9 +736,13 @@ export function ServiceOrdersView({
                     {canViewFinance && (
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums">
                         <p className="font-semibold text-[#111418]">{formatBRL(o.valorTotal)}</p>
-                        {o.desconto > 0 && (
+                        {(o.custoInsumos ?? 0) > 0 ? (
+                          <p className="text-[10px] text-[#0E7A46]">
+                            Líq. {formatBRL(o.margemOs ?? Math.max(0, o.valorTotal - (o.custoInsumos ?? 0)))}
+                          </p>
+                        ) : o.desconto > 0 ? (
                           <p className="text-[10px] text-[#9A5B13]">c/ desconto</p>
-                        )}
+                        ) : null}
                       </td>
                     )}
                     <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
@@ -718,6 +793,8 @@ export function ServiceOrdersView({
           loading={osLoading}
           error={osError}
           canViewFinance={canViewFinance}
+          settings={settings}
+          emitente={emitente}
           onClose={() => setSelectedOsId(null)}
           onOpenInEditor={
             canUseEditor && canCreateEdit
@@ -865,6 +942,64 @@ export function ServiceOrdersView({
                   )}
                 </div>
               </div>
+
+              {/* Vehicle History & Alerts inside Nova OS */}
+              {(historyLoading ||
+                (vehicleHistory &&
+                  (vehicleHistory.alerts.length > 0 || vehicleHistory.orders.length > 0))) && (
+                <div className="rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#111418]">
+                      <History className="h-3.5 w-3.5 text-[#9A5B13]" />
+                      <span>
+                        Histórico do veículo & Alertas
+                        {vehicleHistory ? ` (${vehicleHistory.totalOsCount} OS anteriores)` : ''}
+                      </span>
+                    </span>
+                    {historyLoading && <span className="text-[11px] text-[#6E7785]">Consultando...</span>}
+                  </div>
+                  {vehicleHistory && vehicleHistory.alerts.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {vehicleHistory.alerts.map((al, i) => (
+                        <span
+                          key={`${al.title}-${i}`}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                            al.level === 'danger'
+                              ? 'border-[#F8C2C2] bg-[#FEE2E2] text-[#B42318]'
+                              : al.level === 'warning'
+                                ? 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]'
+                                : 'border-[#DCE0E6] bg-white text-[#525B67]'
+                          }`}
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>{al.title}:</span>
+                          <span className="font-normal">{al.detail}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {vehicleHistory && vehicleHistory.orders.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-[#ECEFF3] pt-2 text-[11px] text-[#525B67]">
+                      {vehicleHistory.orders.slice(0, 3).map((ord) => (
+                        <div key={ord.idOs} className="flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            <strong className="font-mono text-[#9A5B13]">
+                              OS {String(ord.numero_os).padStart(2, '0')}
+                            </strong>{' '}
+                            · {ord.dataInicial ? formatDateBR(ord.dataInicial) : 'S/data'} ·{' '}
+                            {ord.servicosResumo.slice(0, 2).join(', ') || ord.status}
+                          </span>
+                          {canViewFinance && ord.valorTotal > 0 && (
+                            <span className="font-mono font-semibold text-[#0E7A46]">
+                              {formatBRL(ord.valorTotal)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Dates & Status */}
               <div className="grid gap-3 sm:grid-cols-4">
@@ -1067,6 +1202,80 @@ export function ServiceOrdersView({
                     </p>
                   </div>
                 </div>
+              </div>
+
+              {/* Extra Products / Stock Deduction */}
+              <div className="space-y-2 rounded-xl border border-[#E3E6EC] bg-[#FAFBFD] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 font-semibold text-[#111418]">
+                    <Package className="h-3.5 w-3.5 text-[#9A5B13]" />
+                    <span>Insumos extras / Baixa no estoque</span>
+                  </p>
+                  <span className="text-[10.5px] text-[#6E7785]">
+                    Insumos vinculados às receitas dos serviços são baixados automaticamente
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <select
+                    value={pickedProductId}
+                    onChange={(e) => setPickedProductId(e.target.value)}
+                    className="h-9 flex-1 rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  >
+                    <option value="">Adicionar insumo extra do estoque...</option>
+                    {(lookups?.produtos ?? []).map((p) => (
+                      <option key={p.idProdutos} value={p.idProdutos}>
+                        {p.descricao} (disp.: {p.estoque} {p.unidade})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddProductItem}
+                    disabled={!pickedProductId}
+                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg border border-[#DCE0E6] bg-white px-3 font-semibold text-[#111418] hover:bg-[#F0F2F5] disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Incluir insumo</span>
+                  </button>
+                </div>
+                {extraProducts.length > 0 && (
+                  <div className="divide-y divide-[#ECEFF3] overflow-hidden rounded-lg border border-[#DCE0E6] bg-white">
+                    {extraProducts.map((p) => (
+                      <div key={p.key} className="flex items-center gap-2 px-3 py-2 text-xs">
+                        <span className="min-w-0 flex-1 truncate font-medium text-[#111418]">
+                          {p.descricao}
+                        </span>
+                        <input
+                          type="number"
+                          min="0.1"
+                          step="0.5"
+                          value={p.quantidade}
+                          onChange={(e) =>
+                            setExtraProducts((prev) =>
+                              prev.map((x) =>
+                                x.key === p.key
+                                  ? { ...x, quantidade: Math.max(0.1, Number(e.target.value) || 1) }
+                                  : x
+                              )
+                            )
+                          }
+                          className="h-7 w-16 rounded-md border border-[#DCE0E6] px-1.5 text-center font-mono"
+                        />
+                        <span className="text-[11px] text-[#6E7785]">{p.unidade}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExtraProducts((prev) => prev.filter((x) => x.key !== p.key))
+                          }
+                          aria-label={`Remover ${p.descricao}`}
+                          className="rounded-md p-1 text-[#6E7785] hover:bg-[#FEE2E2] hover:text-[#B42318]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Maintenance & Leather */}

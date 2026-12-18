@@ -364,14 +364,21 @@ export function ServiceOrderVoucher({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F0F2F5]">
-                {appointment.services.map((srv) => (
-                  <tr key={srv.serviceId}>
-                    <td className="py-1.5 pr-2 text-[#111418]">{srv.name}</td>
-                    <td className="whitespace-nowrap py-1.5 text-right font-mono text-[#111418] tabular-nums">
-                      {formatBRL(srv.priceCard)}
-                    </td>
-                  </tr>
-                ))}
+                {appointment.services.map((srv) => {
+                  const qty = Math.max(1, Number(srv.quantity) || 1);
+                  const lineTotal = (Number(srv.priceCard) || 0) * qty;
+                  return (
+                    <tr key={srv.serviceId}>
+                      <td className="py-1.5 pr-2 text-[#111418]">
+                        {qty > 1 ? <span className="mr-1 font-mono font-semibold">{qty}x</span> : null}
+                        {srv.name}
+                      </td>
+                      <td className="whitespace-nowrap py-1.5 text-right font-mono text-[#111418] tabular-nums">
+                        {formatBRL(lineTotal)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

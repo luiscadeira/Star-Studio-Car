@@ -27,6 +27,7 @@ export interface DbLookupOptions {
     nomeCliente: string;
     telefone: string;
     documento: string;
+    email?: string;
   }>;
   carros: Array<{
     idCarros: number;
@@ -37,6 +38,7 @@ export interface DbLookupOptions {
     cor: string;
     anoModelo: string;
     tipo: string;
+    bancoCouro?: string;
   }>;
   servicos: Array<{
     idServicos: number;
@@ -72,6 +74,9 @@ export interface DbDashboardData {
     osCanceladas: number;
     lancamentos: number;
     lancamentosAbertos: number;
+    orcamentos?: number;
+    orcamentosPendentes?: number;
+    orcamentosAprovados?: number;
   };
   finance: {
     receitasPagas: number;
@@ -80,6 +85,8 @@ export interface DbDashboardData {
     receitasAbertas: number;
     despesasAbertas: number;
     valorTotalOs: number;
+    custoInsumosOs?: number;
+    lucroEstimadoOs?: number;
   };
   paymentBreakdown: Array<{ forma: string; qtd: number; total: number }>;
   monthlySeries: Array<{ ym: string; receitas: number; despesas: number; qtd: number }>;
@@ -135,6 +142,32 @@ export interface DbDashboardData {
     cidade: string;
     uf: string;
   } | null;
+  expiringQuotes?: Array<{
+    idOrcamento: number;
+    numero_orcamento: number;
+    public_token: string;
+    cliente_nome: string;
+    cliente_telefone: string;
+    veiculo_modelo: string;
+    veiculo_placa: string;
+    data_validade: string;
+    valor_total: number;
+    diasParaVencer: number;
+  }>;
+  crmFollowUps?: Array<{
+    clientes_id: number;
+    numero_cadastro: number;
+    nomeCliente: string;
+    telefone: string;
+    idCarros: number | null;
+    veiculo: string;
+    placa: string;
+    ultimaOsNumero: number;
+    ultimaOsData: string;
+    proximaManutencao: string | null;
+    diasSemRetorno: number;
+    motivo: string;
+  }>;
 }
 
 export interface DbVehicleRow {
@@ -207,6 +240,8 @@ export interface DbOsListRow {
   status: string;
   faturado: boolean;
   valorTotal: number;
+  custoInsumos?: number;
+  margemOs?: number;
   desconto: number;
   valorDesconto: number;
   clientes_id: number;
@@ -265,6 +300,217 @@ export interface DbEmitente {
   maps_url: string;
 }
 
+export type DbOrcamentoStatus = 'pendente' | 'aprovado' | 'recusado';
+
+export interface DbOrcamentoServiceItem {
+  servicos_id?: number;
+  nome: string;
+  category?: string;
+  quantidade: number;
+  precoCartao: number;
+  precoPix: number;
+  isCustom?: boolean;
+}
+
+export interface DbOrcamentoRow {
+  idOrcamento: number;
+  numero_orcamento: number;
+  public_token?: string;
+  status: DbOrcamentoStatus;
+  clientes_id: number | null;
+  clienteNumeroCadastro: number | null;
+  cliente_nome: string;
+  cliente_telefone: string;
+  cliente_documento: string;
+  cliente_email: string;
+  idCarros: number | null;
+  veiculo_modelo: string;
+  veiculo_montadora: string;
+  veiculo_placa: string;
+  veiculo_cor: string;
+  veiculo_ano: string;
+  veiculo_tipo: string;
+  veiculo_banco_couro: string;
+  data_emissao: string;
+  validade_dias: number;
+  data_validade: string | null;
+  data_prevista?: string | null;
+  hora_prevista?: string | null;
+  agendamento_id?: number | null;
+  servicos: DbOrcamentoServiceItem[];
+  forma_pgto_prevista: string;
+  parcelas: number;
+  pix_modo: string;
+  pix_desconto_percent: number;
+  pix_valor_manual: number;
+  desconto: number;
+  tipo_desconto: string;
+  valor_cartao: number;
+  valor_pix: number;
+  valor_total: number;
+  vistoria_tags: string[];
+  vistoria_notas: string;
+  vistoria_marks: Array<{ zone: string; type: string; note?: string }>;
+  observacoes: string;
+  os_id: number | null;
+  numero_os: number | null;
+  os_status: string | null;
+  aprovado_em: string | null;
+  recusado_em: string | null;
+  motivo_recusa: string;
+  cliente_aprovou_em?: string | null;
+  cliente_ajuste_em?: string | null;
+  cliente_comentario?: string;
+  criado_em: string | null;
+  atualizado_em: string | null;
+}
+
+export interface DbOrcamentoMetrics {
+  total: number;
+  pendentes: number;
+  aprovados: number;
+  recusados: number;
+  vencendoOuVencidos?: number;
+  ajustesSolicitados?: number;
+  valorPendente: number;
+  valorAprovado: number;
+  valorTotal: number;
+  taxaAprovacao: number;
+  proximoNumero: number;
+}
+
+export interface DbApproveOrcamentoResult {
+  ok: true;
+  idOrcamento: number;
+  idOs: number;
+  numero_os: number;
+  idClientes: number;
+  clienteNumeroCadastro: number;
+  idCarros: number | null;
+  agendamento_id?: number | null;
+  clientCreated: boolean;
+  vehicleCreated: boolean;
+  orcamento: DbOrcamentoRow;
+}
+
+export interface DbPublicOrcamentoPayload {
+  orcamento: {
+    numero_orcamento: number;
+    public_token: string;
+    status: DbOrcamentoStatus;
+    cliente_nome: string;
+    veiculo_modelo: string;
+    veiculo_montadora: string;
+    veiculo_placa: string;
+    veiculo_cor: string;
+    veiculo_ano: string;
+    veiculo_tipo: string;
+    data_emissao: string;
+    validade_dias: number;
+    data_validade: string | null;
+    data_prevista: string | null;
+    hora_prevista: string | null;
+    servicos: Array<{
+      nome: string;
+      category: string;
+      quantidade: number;
+      precoCartao: number;
+      precoPix: number;
+    }>;
+    forma_pgto_prevista: string;
+    parcelas: number;
+    desconto: number;
+    tipo_desconto: string;
+    valor_cartao: number;
+    valor_pix: number;
+    valor_total: number;
+    vistoria_tags: string[];
+    vistoria_notas: string;
+    vistoria_marks: Array<{ zone: string; type: string; note?: string }>;
+    numero_os: number | null;
+    agendamento_id: number | null;
+    aprovado_em: string | null;
+    recusado_em: string | null;
+    motivo_recusa: string;
+    cliente_aprovou_em: string | null;
+    cliente_ajuste_em?: string | null;
+    cliente_comentario: string;
+  };
+  emitente: {
+    nome_fantasia: string;
+    responsavel: string;
+    telefone: string;
+    whatsapp: string;
+    rua: string;
+    numero: string;
+    bairro: string;
+    cidade: string;
+    uf: string;
+    cep: string;
+    instagram: string;
+    maps_url: string;
+    url_logo: string;
+  };
+}
+
+export interface DbServiceRecipeRow {
+  idServicos: number;
+  nome: string;
+  descricao: string;
+  preco: number;
+  manutencao_obrigatoria: boolean;
+  intervalos_meses: string;
+  tags: string;
+  osCount: number;
+  insumos: Array<{
+    id: number;
+    produtos_id: number;
+    descricao: string;
+    unidade: string;
+    quantidade: number;
+    precoCompra: number;
+    precoVenda: number;
+    estoque: number;
+    custoLinha: number;
+  }>;
+  custoInsumos: number;
+  margemEstimada: number;
+}
+
+export interface DbVehicleHistory {
+  vehicle: {
+    idCarros: number;
+    idClientes: number;
+    clienteNumeroCadastro: number | null;
+    clienteNome: string;
+    carro: string;
+    montadora: string;
+    placa: string;
+    cor: string;
+    anoModelo: string;
+    tipo: string;
+    bancoCouro: string;
+  };
+  alerts: Array<{
+    level: 'warning' | 'info' | 'danger';
+    title: string;
+    detail: string;
+  }>;
+  orders: Array<{
+    idOs: number;
+    numero_os: number;
+    dataInicial: string | null;
+    status: string;
+    faturado: boolean;
+    valorTotal: number;
+    defeito: string;
+    observacoes: string;
+    proximaDataManutencao: string | null;
+    servicosResumo: string[];
+  }>;
+  totalOsCount: number;
+}
+
 /* ========================= API CALLS ========================= */
 export async function fetchDashboard(): Promise<DbDashboardData> {
   const data = await apiJson<{ ok: true; dashboard: DbDashboardData }>('/api/db/dashboard');
@@ -293,6 +539,33 @@ export async function updateEmitente(payload: Omit<DbEmitente, 'id'>): Promise<D
     body: JSON.stringify(payload),
   });
   return data.emitente;
+}
+
+export async function fetchAppSettings(): Promise<{
+  settings: Record<string, unknown> | null;
+  updatedAt: string | null;
+}> {
+  const data = await apiJson<{
+    ok: true;
+    settings: Record<string, unknown> | null;
+    updatedAt: string | null;
+  }>('/api/db/app-settings');
+  return { settings: data.settings, updatedAt: data.updatedAt };
+}
+
+export async function saveAppSettings(payload: Record<string, unknown>): Promise<{
+  settings: Record<string, unknown>;
+  updatedAt: string;
+}> {
+  const data = await apiJson<{
+    ok: true;
+    settings: Record<string, unknown>;
+    updatedAt: string;
+  }>('/api/db/app-settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return { settings: data.settings, updatedAt: data.updatedAt };
 }
 
 // Veículos
@@ -546,3 +819,524 @@ export async function toggleLancamentoBaixado(idLancamentos: number) {
 export async function deleteLancamento(idLancamentos: number) {
   return apiJson<{ ok: true }>(`/api/db/lancamentos/${idLancamentos}`, { method: 'DELETE' });
 }
+
+// Orçamentos
+export async function fetchOrcamentos(params: {
+  search?: string;
+  status?: string;
+  dir?: 'asc' | 'desc';
+}) {
+  const qs = new URLSearchParams();
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  if (params.status) qs.set('status', params.status);
+  if (params.dir) qs.set('dir', params.dir);
+  return apiJson<{
+    ok: true;
+    orcamentos: DbOrcamentoRow[];
+    metrics: DbOrcamentoMetrics;
+  }>(`/api/db/orcamentos?${qs.toString()}`);
+}
+
+export async function fetchOrcamento(idOrcamento: number) {
+  return apiJson<{ ok: true; orcamento: DbOrcamentoRow }>(`/api/db/orcamentos/${idOrcamento}`);
+}
+
+export async function createOrcamento(payload: Record<string, unknown>) {
+  return apiJson<{
+    ok: true;
+    idOrcamento: number;
+    numero_orcamento: number;
+    orcamento: DbOrcamentoRow;
+  }>('/api/db/orcamentos', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateOrcamento(idOrcamento: number, payload: Record<string, unknown>) {
+  return apiJson<{ ok: true; orcamento: DbOrcamentoRow }>(`/api/db/orcamentos/${idOrcamento}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateOrcamentoStatus(
+  idOrcamento: number,
+  status: 'pendente' | 'recusado' | 'resolver_ajuste',
+  motivo_recusa?: string
+) {
+  return apiJson<{ ok: true; orcamento: DbOrcamentoRow }>(
+    `/api/db/orcamentos/${idOrcamento}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status, motivo_recusa }),
+    }
+  );
+}
+
+export async function aprovarOrcamento(
+  idOrcamento: number,
+  options: string | { osStatus?: string; data_prevista?: string; hora_prevista?: string } = 'Aberto'
+) {
+  const payload = typeof options === 'string' ? { osStatus: options } : options;
+  return apiJson<DbApproveOrcamentoResult>(`/api/db/orcamentos/${idOrcamento}/aprovar`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteOrcamento(idOrcamento: number) {
+  return apiJson<{ ok: true }>(`/api/db/orcamentos/${idOrcamento}`, { method: 'DELETE' });
+}
+
+// Histórico rápido do veículo
+export async function fetchVehicleHistory(params: { idCarros?: number; placa?: string }) {
+  const qs = new URLSearchParams();
+  if (params.idCarros && params.idCarros > 0) qs.set('idCarros', String(params.idCarros));
+  if (params.placa?.trim()) qs.set('placa', params.placa.trim());
+  const data = await apiJson<{ ok: true; history: DbVehicleHistory | null }>(
+    `/api/db/vehicles/history?${qs.toString()}`
+  );
+  return data.history;
+}
+
+// Serviços SQL + Receitas de Insumos
+export async function fetchServiceRecipes() {
+  const data = await apiJson<{ ok: true; services: DbServiceRecipeRow[] }>(
+    '/api/db/services/recipes'
+  );
+  return data.services;
+}
+
+export async function createSqlService(payload: {
+  nome: string;
+  descricao?: string;
+  preco: number;
+  manutencao_obrigatoria?: boolean;
+  intervalos_meses?: string;
+  tags?: string;
+  insumos?: Array<{ produtos_id: number; quantidade: number }>;
+}) {
+  return apiJson<{ ok: true; idServicos: number }>('/api/db/services', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateSqlServiceRecipe(
+  idServicos: number,
+  payload: {
+    nome?: string;
+    descricao?: string;
+    preco?: number;
+    manutencao_obrigatoria?: boolean;
+    intervalos_meses?: string;
+    tags?: string;
+    insumos?: Array<{ produtos_id: number; quantidade: number }>;
+  }
+) {
+  return apiJson<{ ok: true }>(`/api/db/services/${idServicos}/recipe`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+// Link Público de Orçamento (sem autenticação)
+export async function fetchPublicOrcamento(token: string): Promise<DbPublicOrcamentoPayload> {
+  const res = await fetch(`/api/public/orcamento/${encodeURIComponent(token)}`, {
+    cache: 'no-store',
+  });
+  const data = (await res.json()) as { ok?: boolean; error?: string } & DbPublicOrcamentoPayload;
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || 'Orçamento não encontrado.');
+  }
+  return { orcamento: data.orcamento, emitente: data.emitente };
+}
+
+export async function respondPublicOrcamento(
+  token: string,
+  payload: {
+    acao: 'aprovar' | 'ajuste' | 'recusar';
+    data_prevista?: string;
+    hora_prevista?: string;
+    comentario?: string;
+  }
+) {
+  const res = await fetch(`/api/public/orcamento/${encodeURIComponent(token)}/responder`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'StarStudioApp',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    acao: 'aprovar' | 'ajuste' | 'recusar';
+    numero_os?: number;
+    agendamentoCriado?: boolean;
+  } & DbPublicOrcamentoPayload;
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || 'Não foi possível enviar sua resposta.');
+  }
+  return data;
+}
+
+// Relatório Mensal das Receitas Brutas (MEI)
+export interface DbMeiReportItem {
+  idLancamentos: number;
+  descricao: string;
+  categoria: 'servicos' | 'mercadorias' | 'industria' | 'outros';
+  valorBruto: number;
+  valorLiquido: number;
+  dataReferencia: string;
+  dataVencimento: string | null;
+  dataPagamento: string | null;
+  formaPgto: string;
+  clienteNome: string;
+  clienteNumeroCadastro: number | null;
+  observacoes: string;
+}
+
+export interface DbMeiReport {
+  startDate: string;
+  endDate: string;
+  dateField: 'pagamento' | 'vencimento';
+  emitente: DbEmitente;
+  summary: {
+    mercadoriasTotal: number;
+    industriaTotal: number;
+    servicosOsTotal: number;
+    outrosTotal: number;
+    totalComOutrosEmServicos: number;
+    totalEstritoMapos: number;
+    countOs: number;
+    countVendas: number;
+    countIndustria: number;
+    countOutros: number;
+    totalLancamentos: number;
+  };
+  annual: {
+    year: string;
+    total: number;
+    limit: number;
+    remaining: number;
+    percentUsed: number;
+    months: Array<{ ym: string; qtd: number; total: number }>;
+  };
+  years: string[];
+  items: DbMeiReportItem[];
+}
+
+export async function fetchMeiReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  dateField?: 'pagamento' | 'vencimento';
+}): Promise<DbMeiReport> {
+  const qs = new URLSearchParams();
+  if (params?.startDate) qs.set('startDate', params.startDate);
+  if (params?.endDate) qs.set('endDate', params.endDate);
+  if (params?.dateField) qs.set('dateField', params.dateField);
+  const query = qs.toString();
+  const data = await apiJson<{ ok: true; report: DbMeiReport }>(
+    `/api/db/relatorios/mei${query ? `?${query}` : ''}`
+  );
+  return data.report;
+}
+
+// Demais Relatórios da Central (MapOS completo)
+export interface DbClientesReport {
+  emitente: DbEmitente;
+  filters: { startDate: string | null; endDate: string | null; search: string; tipoCliente: string };
+  summary: {
+    totalRegistros: number;
+    totalClientes: number;
+    totalFornecedores: number;
+    totalOs: number;
+    totalFaturado: number;
+  };
+  items: Array<{
+    idClientes: number;
+    numero_cadastro: number;
+    nomeCliente: string;
+    documento: string;
+    telefone: string;
+    email: string;
+    dataCadastro: string | null;
+    cidadeUf: string;
+    tipoCadastro: string;
+    isFornecedor: boolean;
+    veiculoResumo: string;
+    osCount: number;
+    totalGasto: number;
+  }>;
+}
+
+export interface DbProdutosReport {
+  emitente: DbEmitente;
+  summary: {
+    totalProdutos: number;
+    estoqueBaixoCount: number;
+    totalUnidades: number;
+    valorTotalVenda: number;
+    valorTotalCusto: number;
+  };
+  items: Array<{
+    idProdutos: number;
+    codDeBarra: string;
+    descricao: string;
+    unidade: string;
+    precoCompra: number;
+    precoVenda: number;
+    estoque: number;
+    estoqueMinimo: number;
+    estoqueBaixo: boolean;
+    valorEstoqueVenda: number;
+    valorEstoqueCusto: number;
+  }>;
+}
+
+export interface DbServicosReport {
+  emitente: DbEmitente;
+  summary: {
+    totalServicos: number;
+    totalExecucoes: number;
+    faturamentoTotal: number;
+    precoMedio: number;
+  };
+  items: Array<{
+    idServicos: number;
+    nome: string;
+    descricao: string;
+    preco: number;
+    custoInsumos: number;
+    margemUnitaria: number;
+    manutencaoObrigatoria: boolean;
+    intervalosMeses: string;
+    qtdRealizada: number;
+    faturamentoOs: number;
+  }>;
+}
+
+export interface DbOsReport {
+  emitente: DbEmitente;
+  summary: {
+    totalOs: number;
+    osFaturadas: number;
+    osCanceladas: number;
+    valorTotal: number;
+    valorFaturado: number;
+  };
+  items: Array<{
+    idOs: number;
+    numero_os: number;
+    dataInicial: string | null;
+    dataFinal: string | null;
+    status: string;
+    faturado: boolean;
+    valorTotal: number;
+    desconto: number;
+    numero_cadastro: number;
+    nomeCliente: string;
+    documento: string;
+    telefone: string;
+    veiculo: string;
+    placa: string;
+    servicosResumo: string;
+  }>;
+}
+
+export interface DbOrcamentosReport {
+  emitente: DbEmitente;
+  summary: {
+    totalOrcamentos: number;
+    pendentes: number;
+    aprovados: number;
+    recusados: number;
+    valorTotalPix: number;
+    valorAprovado: number;
+  };
+  items: Array<{
+    idOrcamento: number;
+    numero_orcamento: number;
+    status: string;
+    cliente_nome: string;
+    cliente_telefone: string;
+    veiculo_modelo: string;
+    veiculo_placa: string;
+    data_emissao: string | null;
+    data_validade: string | null;
+    forma_pgto_prevista: string;
+    valor_cartao: number;
+    valor_pix: number;
+    valor_total: number;
+    numero_os: number | null;
+    solicitouAjuste: boolean;
+  }>;
+}
+
+export interface DbFinanceiroReport {
+  emitente: DbEmitente;
+  summary: {
+    totalRegistros: number;
+    receitasPagas: number;
+    receitasPendentes: number;
+    despesasPagas: number;
+    despesasPendentes: number;
+    saldoRealizado: number;
+  };
+  items: Array<{
+    idLancamentos: number;
+    descricao: string;
+    clienteNome: string;
+    numero_cadastro: number | null;
+    tipo: 'receita' | 'despesa';
+    baixado: boolean;
+    forma_pgto: string;
+    data_vencimento: string | null;
+    data_pagamento: string | null;
+    dataReferencia: string | null;
+    valorBruto: number;
+    valorLiquido: number;
+  }>;
+}
+
+export interface DbSkuReport {
+  emitente: DbEmitente;
+  summary: {
+    totalMovimentos: number;
+    totalSkusDistintos: number;
+    quantidadeTotal: number;
+    valorTotal: number;
+  };
+  consolidated: Array<{
+    produtos_id: number;
+    codDeBarra: string;
+    descricao: string;
+    unidade: string;
+    quantidadeTotal: number;
+    valorTotal: number;
+    osCount: number;
+  }>;
+  items: Array<{
+    idProdutos_os: number;
+    os_id: number;
+    numero_os: number;
+    produtos_id: number;
+    codDeBarra: string;
+    descricao: string;
+    unidade: string;
+    quantidade: number;
+    preco: number;
+    subTotal: number;
+    dataInicial: string | null;
+    status: string;
+    numero_cadastro: number;
+    nomeCliente: string;
+  }>;
+}
+
+function buildReportQuery(params?: Record<string, string | number | boolean | undefined>): string {
+  const qs = new URLSearchParams();
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === '' || v === false) continue;
+      qs.set(k, String(v));
+    }
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : '';
+}
+
+export async function fetchClientesReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+  tipoCliente?: string;
+}): Promise<DbClientesReport> {
+  const data = await apiJson<{ ok: true; report: DbClientesReport }>(
+    `/api/db/relatorios/clientes${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchProdutosReport(params?: {
+  search?: string;
+  precoMin?: string;
+  precoMax?: string;
+  estoqueMin?: string;
+  estoqueMax?: string;
+  onlyMinStock?: boolean;
+}): Promise<DbProdutosReport> {
+  const data = await apiJson<{ ok: true; report: DbProdutosReport }>(
+    `/api/db/relatorios/produtos${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchServicosReport(params?: {
+  servico?: string;
+  cliente?: string;
+  precoMin?: string;
+  precoMax?: string;
+}): Promise<DbServicosReport> {
+  const data = await apiJson<{ ok: true; report: DbServicosReport }>(
+    `/api/db/relatorios/servicos${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchOsReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  cliente?: string;
+  status?: string;
+  faturado?: string;
+}): Promise<DbOsReport> {
+  const data = await apiJson<{ ok: true; report: DbOsReport }>(
+    `/api/db/relatorios/os${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchOrcamentosReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  cliente?: string;
+  status?: string;
+}): Promise<DbOrcamentosReport> {
+  const data = await apiJson<{ ok: true; report: DbOrcamentosReport }>(
+    `/api/db/relatorios/orcamentos${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchFinanceiroReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  tipo?: string;
+  situacao?: string;
+  formaPgto?: string;
+  dateField?: 'pagamento' | 'vencimento';
+}): Promise<DbFinanceiroReport> {
+  const data = await apiJson<{ ok: true; report: DbFinanceiroReport }>(
+    `/api/db/relatorios/financeiro${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+export async function fetchSkuReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  cliente?: string;
+  produto?: string;
+}): Promise<DbSkuReport> {
+  const data = await apiJson<{ ok: true; report: DbSkuReport }>(
+    `/api/db/relatorios/sku${buildReportQuery(params)}`
+  );
+  return data.report;
+}
+
+

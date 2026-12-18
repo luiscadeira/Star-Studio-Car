@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -185,6 +186,7 @@ export interface DbOsDetail {
     categoria: string;
     caminho: string;
     dataCadastro: string | null;
+    hasFile: boolean;
   }>;
   anexos: Array<{
     idAnexos: number;
@@ -292,7 +294,13 @@ export interface DbValidationReport {
   }>;
 }
 
-export type ExportArtifactKey = 'migration' | 'updated-sql' | 'backup-sql' | 'report-json';
+export type ExportArtifactKey =
+  | 'migration'
+  | 'updated-sql'
+  | 'backup-sql'
+  | 'report-json'
+  | 'live-sqlite'
+  | 'desktop-sync-sql';
 
 function strVal(v: SqlScalar | undefined): string {
   if (v === null || v === undefined) return '';
@@ -621,7 +629,110 @@ export class StarStudioDatabase {
         SET ultimo_numero = MAX(ultimo_numero, NEW.numero_os)
         WHERE id = 1;
       END;
+
+      CREATE TABLE IF NOT EXISTS orcamentos (
+        idOrcamento INTEGER PRIMARY KEY AUTOINCREMENT,
+        numero_orcamento INTEGER NOT NULL UNIQUE,
+        public_token TEXT,
+        status TEXT NOT NULL DEFAULT 'pendente',
+        clientes_id INTEGER,
+        cliente_nome TEXT NOT NULL DEFAULT '',
+        cliente_telefone TEXT NOT NULL DEFAULT '',
+        cliente_documento TEXT NOT NULL DEFAULT '',
+        cliente_email TEXT NOT NULL DEFAULT '',
+        idCarros INTEGER,
+        veiculo_modelo TEXT NOT NULL DEFAULT '',
+        veiculo_montadora TEXT NOT NULL DEFAULT '',
+        veiculo_placa TEXT NOT NULL DEFAULT '',
+        veiculo_cor TEXT NOT NULL DEFAULT '',
+        veiculo_ano TEXT NOT NULL DEFAULT '',
+        veiculo_tipo TEXT NOT NULL DEFAULT 'Carro',
+        veiculo_banco_couro TEXT NOT NULL DEFAULT 'Não',
+        data_emissao TEXT NOT NULL,
+        validade_dias INTEGER NOT NULL DEFAULT 7,
+        data_validade TEXT,
+        data_prevista TEXT,
+        hora_prevista TEXT,
+        agendamento_id INTEGER,
+        servicos_json TEXT NOT NULL DEFAULT '[]',
+        forma_pgto_prevista TEXT NOT NULL DEFAULT 'pix',
+        parcelas INTEGER NOT NULL DEFAULT 5,
+        pix_modo TEXT NOT NULL DEFAULT 'catalog',
+        pix_desconto_percent REAL NOT NULL DEFAULT 10,
+        pix_valor_manual REAL NOT NULL DEFAULT 0,
+        desconto REAL NOT NULL DEFAULT 0,
+        tipo_desconto TEXT NOT NULL DEFAULT 'real',
+        valor_cartao REAL NOT NULL DEFAULT 0,
+        valor_pix REAL NOT NULL DEFAULT 0,
+        valor_total REAL NOT NULL DEFAULT 0,
+        vistoria_tags_json TEXT NOT NULL DEFAULT '[]',
+        vistoria_notas TEXT NOT NULL DEFAULT '',
+        vistoria_marks_json TEXT NOT NULL DEFAULT '[]',
+        observacoes TEXT NOT NULL DEFAULT '',
+        os_id INTEGER,
+        numero_os INTEGER,
+        aprovado_em TEXT,
+        recusado_em TEXT,
+        motivo_recusa TEXT NOT NULL DEFAULT '',
+        cliente_aprovou_em TEXT,
+        cliente_ajuste_em TEXT,
+        cliente_comentario TEXT NOT NULL DEFAULT '',
+        criado_em TEXT,
+        atualizado_em TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_orcamentos_status ON orcamentos(status);
+      CREATE INDEX IF NOT EXISTS idx_orcamentos_cliente ON orcamentos(clientes_id);
+      CREATE INDEX IF NOT EXISTS idx_orcamentos_os ON orcamentos(os_id);
+
+      CREATE TABLE IF NOT EXISTS orcamentos_sequencia (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ultimo_numero INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO orcamentos_sequencia (id, ultimo_numero) VALUES (1, 0);
+
+      CREATE TABLE IF NOT EXISTS servico_produtos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        servicos_id INTEGER NOT NULL REFERENCES servicos(idServicos) ON DELETE CASCADE,
+        produtos_id INTEGER NOT NULL REFERENCES produtos(idProdutos) ON DELETE CASCADE,
+        quantidade REAL NOT NULL DEFAULT 1,
+        UNIQUE(servicos_id, produtos_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_servico_produtos_srv ON servico_produtos(servicos_id);
+      CREATE INDEX IF NOT EXISTS idx_servico_produtos_prod ON servico_produtos(produtos_id);
+
+      CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT
+      );
     `);
+
+    // Ensure new columns exist on already-initialized orcamentos tables
+    const orcCols = getCols('orcamentos');
+    const orcExtraCols: Array<[string, string]> = [
+      ['public_token', 'TEXT'],
+      ['data_prevista', 'TEXT'],
+      ['hora_prevista', 'TEXT'],
+      ['agendamento_id', 'INTEGER'],
+      ['cliente_aprovou_em', 'TEXT'],
+      ['cliente_ajuste_em', 'TEXT'],
+      ['cliente_comentario', "TEXT NOT NULL DEFAULT ''"],
+    ];
+    for (const [colName, colDef] of orcExtraCols) {
+      if (!orcCols.has(colName)) {
+        db.exec(`ALTER TABLE orcamentos ADD COLUMN ${colName} ${colDef};`);
+      }
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_orcamentos_public_token ON orcamentos(public_token);');
+    const missingTokens = db
+      .prepare("SELECT idOrcamento FROM orcamentos WHERE public_token IS NULL OR TRIM(public_token) = ''")
+      .all() as Array<{ idOrcamento: number }>;
+    if (missingTokens.length > 0) {
+      const updToken = db.prepare('UPDATE orcamentos SET public_token = ? WHERE idOrcamento = ?');
+      for (const row of missingTokens) {
+        updToken.run(crypto.randomBytes(16).toString('hex'), row.idOrcamento);
+      }
+    }
 
     // Refresh exported MySQL migration & dump artifacts if they don't include OS chronological reorganization yet
     if (this.dumpMeta && !this.dumpMeta.osPatchedRows) {
@@ -1013,6 +1124,76 @@ export class StarStudioDatabase {
         responsavel TEXT NOT NULL DEFAULT '',
         maps_url TEXT NOT NULL DEFAULT ''
       );
+
+      CREATE TABLE orcamentos (
+        idOrcamento INTEGER PRIMARY KEY AUTOINCREMENT,
+        numero_orcamento INTEGER NOT NULL UNIQUE,
+        public_token TEXT UNIQUE,
+        status TEXT NOT NULL DEFAULT 'pendente',
+        clientes_id INTEGER,
+        cliente_nome TEXT NOT NULL DEFAULT '',
+        cliente_telefone TEXT NOT NULL DEFAULT '',
+        cliente_documento TEXT NOT NULL DEFAULT '',
+        cliente_email TEXT NOT NULL DEFAULT '',
+        idCarros INTEGER,
+        veiculo_modelo TEXT NOT NULL DEFAULT '',
+        veiculo_montadora TEXT NOT NULL DEFAULT '',
+        veiculo_placa TEXT NOT NULL DEFAULT '',
+        veiculo_cor TEXT NOT NULL DEFAULT '',
+        veiculo_ano TEXT NOT NULL DEFAULT '',
+        veiculo_tipo TEXT NOT NULL DEFAULT 'Carro',
+        veiculo_banco_couro TEXT NOT NULL DEFAULT 'Não',
+        data_emissao TEXT NOT NULL,
+        validade_dias INTEGER NOT NULL DEFAULT 7,
+        data_validade TEXT,
+        data_prevista TEXT,
+        hora_prevista TEXT,
+        agendamento_id INTEGER,
+        servicos_json TEXT NOT NULL DEFAULT '[]',
+        forma_pgto_prevista TEXT NOT NULL DEFAULT 'pix',
+        parcelas INTEGER NOT NULL DEFAULT 5,
+        pix_modo TEXT NOT NULL DEFAULT 'catalog',
+        pix_desconto_percent REAL NOT NULL DEFAULT 10,
+        pix_valor_manual REAL NOT NULL DEFAULT 0,
+        desconto REAL NOT NULL DEFAULT 0,
+        tipo_desconto TEXT NOT NULL DEFAULT 'real',
+        valor_cartao REAL NOT NULL DEFAULT 0,
+        valor_pix REAL NOT NULL DEFAULT 0,
+        valor_total REAL NOT NULL DEFAULT 0,
+        vistoria_tags_json TEXT NOT NULL DEFAULT '[]',
+        vistoria_notas TEXT NOT NULL DEFAULT '',
+        vistoria_marks_json TEXT NOT NULL DEFAULT '[]',
+        observacoes TEXT NOT NULL DEFAULT '',
+        os_id INTEGER,
+        numero_os INTEGER,
+        aprovado_em TEXT,
+        recusado_em TEXT,
+        motivo_recusa TEXT NOT NULL DEFAULT '',
+        cliente_aprovou_em TEXT,
+        cliente_comentario TEXT NOT NULL DEFAULT '',
+        criado_em TEXT,
+        atualizado_em TEXT
+      );
+      CREATE INDEX idx_orcamentos_status ON orcamentos(status);
+      CREATE INDEX idx_orcamentos_cliente ON orcamentos(clientes_id);
+      CREATE INDEX idx_orcamentos_os ON orcamentos(os_id);
+      CREATE UNIQUE INDEX idx_orcamentos_public_token ON orcamentos(public_token);
+
+      CREATE TABLE orcamentos_sequencia (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ultimo_numero INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO orcamentos_sequencia (id, ultimo_numero) VALUES (1, 0);
+
+      CREATE TABLE servico_produtos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        servicos_id INTEGER NOT NULL REFERENCES servicos(idServicos) ON DELETE CASCADE,
+        produtos_id INTEGER NOT NULL REFERENCES produtos(idProdutos) ON DELETE CASCADE,
+        quantidade REAL NOT NULL DEFAULT 1,
+        UNIQUE(servicos_id, produtos_id)
+      );
+      CREATE INDEX idx_servico_produtos_srv ON servico_produtos(servicos_id);
+      CREATE INDEX idx_servico_produtos_prod ON servico_produtos(produtos_id);
     `);
 
     db.exec('BEGIN TRANSACTION;');
@@ -2035,13 +2216,23 @@ export class StarStudioDatabase {
         anotacao: String(a.anotacao ?? ''),
         dataHora: a.data_hora ? String(a.data_hora) : null,
       })),
-      fotos: fotos.map((f) => ({
-        id: Number(f.id),
-        tipo: String(f.tipo ?? 'antes'),
-        categoria: String(f.categoria ?? ''),
-        caminho: String(f.caminho ?? ''),
-        dataCadastro: f.data_cadastro ? String(f.data_cadastro) : null,
-      })),
+      fotos: fotos.map((f) => {
+        const caminho = String(f.caminho ?? '');
+        const validName = /^[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i.test(caminho);
+        const photosDir = path.resolve(this.dataDir, 'os-photos');
+        const resolved = validName ? path.resolve(photosDir, caminho) : '';
+        const hasFile = Boolean(
+          validName && resolved.startsWith(photosDir + path.sep) && fs.existsSync(resolved)
+        );
+        return {
+          id: Number(f.id),
+          tipo: String(f.tipo ?? 'antes'),
+          categoria: String(f.categoria ?? ''),
+          caminho,
+          dataCadastro: f.data_cadastro ? String(f.data_cadastro) : null,
+          hasFile,
+        };
+      }),
       anexos: anexos.map((ax) => ({
         idAnexos: Number(ax.idAnexos),
         anexo: String(ax.anexo ?? ''),
@@ -2554,12 +2745,155 @@ export class StarStudioDatabase {
     };
   }
 
+  private escapeMysqlValue(v: unknown): string {
+    if (v === null || v === undefined) return 'NULL';
+    if (typeof v === 'number') {
+      return Number.isFinite(v) ? String(v) : 'NULL';
+    }
+    if (typeof v === 'bigint') {
+      return v.toString();
+    }
+    if (v instanceof Uint8Array) {
+      return `X'${Buffer.from(v).toString('hex')}'`;
+    }
+    const str = String(v)
+      .replace(/\\/g, '\\\\')
+      .replace(/\0/g, '\\0')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/'/g, "\\'");
+    return `'${str}'`;
+  }
+
+  private generateLiveMysqlSyncSql(db: DatabaseSync): string {
+    const generatedAt = new Date().toISOString();
+    const lines: string[] = [
+      '-- STAR STUDIO CAR — Sincronização Completa ao Vivo (App <-> Desktop)',
+      `-- Gerado em: ${generatedAt}`,
+      '-- Seguro para reimportação incremental no MySQL/MariaDB Desktop (REPLACE INTO sem perder relacionamentos).',
+      'SET SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";',
+      'SET FOREIGN_KEY_CHECKS = 0;',
+      'START TRANSACTION;',
+      '',
+      '-- Garante tabelas novas do módulo App/Orçamentos no Desktop',
+      `CREATE TABLE IF NOT EXISTS \`orcamentos\` (
+  \`idOrcamento\` INT NOT NULL AUTO_INCREMENT,
+  \`numero_orcamento\` INT NOT NULL,
+  \`public_token\` VARCHAR(64) NULL,
+  \`status\` VARCHAR(20) NOT NULL DEFAULT 'pendente',
+  \`clientes_id\` INT NULL,
+  \`cliente_nome\` VARCHAR(255) NOT NULL DEFAULT '',
+  \`cliente_telefone\` VARCHAR(45) NOT NULL DEFAULT '',
+  \`cliente_documento\` VARCHAR(45) NOT NULL DEFAULT '',
+  \`cliente_email\` VARCHAR(255) NOT NULL DEFAULT '',
+  \`idCarros\` INT NULL,
+  \`veiculo_modelo\` VARCHAR(255) NOT NULL DEFAULT '',
+  \`veiculo_montadora\` VARCHAR(255) NOT NULL DEFAULT '',
+  \`veiculo_placa\` VARCHAR(20) NOT NULL DEFAULT '',
+  \`veiculo_cor\` VARCHAR(60) NOT NULL DEFAULT '',
+  \`veiculo_ano\` VARCHAR(12) NOT NULL DEFAULT '',
+  \`veiculo_tipo\` VARCHAR(30) NOT NULL DEFAULT 'Carro',
+  \`veiculo_banco_couro\` VARCHAR(10) NOT NULL DEFAULT 'Não',
+  \`data_emissao\` DATE NULL,
+  \`validade_dias\` INT NOT NULL DEFAULT 7,
+  \`data_validade\` DATE NULL,
+  \`data_prevista\` DATE NULL,
+  \`hora_prevista\` VARCHAR(10) NULL,
+  \`agendamento_id\` INT NULL,
+  \`servicos_json\` LONGTEXT NOT NULL,
+  \`forma_pgto_prevista\` VARCHAR(30) NOT NULL DEFAULT 'pix',
+  \`parcelas\` INT NOT NULL DEFAULT 5,
+  \`pix_modo\` VARCHAR(20) NOT NULL DEFAULT 'catalog',
+  \`pix_desconto_percent\` DECIMAL(10,2) NOT NULL DEFAULT 10.00,
+  \`pix_valor_manual\` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  \`desconto\` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  \`tipo_desconto\` VARCHAR(20) NOT NULL DEFAULT 'real',
+  \`valor_cartao\` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  \`valor_pix\` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  \`valor_total\` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  \`vistoria_tags_json\` LONGTEXT NOT NULL,
+  \`vistoria_notas\` TEXT NOT NULL,
+  \`vistoria_marks_json\` LONGTEXT NOT NULL,
+  \`observacoes\` TEXT NOT NULL,
+  \`os_id\` INT NULL,
+  \`numero_os\` INT NULL,
+  \`aprovado_em\` DATETIME NULL,
+  \`recusado_em\` DATETIME NULL,
+  \`motivo_recusa\` VARCHAR(300) NOT NULL DEFAULT '',
+  \`cliente_aprovou_em\` DATETIME NULL,
+  \`cliente_ajuste_em\` DATETIME NULL,
+  \`cliente_comentario\` TEXT NOT NULL,
+  \`criado_em\` DATETIME NULL,
+  \`atualizado_em\` DATETIME NULL,
+  PRIMARY KEY (\`idOrcamento\`),
+  UNIQUE KEY \`uq_numero_orcamento\` (\`numero_orcamento\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
+      '',
+      `CREATE TABLE IF NOT EXISTS \`servico_produtos\` (
+  \`id\` INT NOT NULL AUTO_INCREMENT,
+  \`servicos_id\` INT NOT NULL,
+  \`produtos_id\` INT NOT NULL,
+  \`quantidade\` DECIMAL(10,3) NOT NULL DEFAULT 1.000,
+  PRIMARY KEY (\`id\`),
+  UNIQUE KEY \`uq_srv_prod\` (\`servicos_id\`, \`produtos_id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
+      '',
+    ];
+
+    const tablesToSync = [
+      'emitente',
+      'clientes',
+      'carros',
+      'servicos',
+      'produtos',
+      'agendamentos',
+      'os',
+      'servicos_os',
+      'produtos_os',
+      'lancamentos',
+      'orcamentos',
+      'servico_produtos',
+    ];
+
+    for (const table of tablesToSync) {
+      const exists = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table);
+      if (!exists) continue;
+      const cols = (db.prepare(`PRAGMA table_info(\`${table}\`)`).all() as Array<{ name: string }>)
+        .map((c) => c.name);
+      if (cols.length === 0) continue;
+      const rows = db.prepare(`SELECT * FROM \`${table}\``).all() as Array<Record<string, unknown>>;
+      lines.push(`-- Tabela \`${table}\` (${rows.length} registros)`);
+      if (rows.length === 0) {
+        lines.push('');
+        continue;
+      }
+      const colListSql = cols.map((c) => `\`${c}\``).join(', ');
+      const chunkSize = 100;
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize);
+        const tuples = chunk.map(
+          (row) => `(${cols.map((c) => this.escapeMysqlValue(row[c])).join(', ')})`
+        );
+        lines.push(`REPLACE INTO \`${table}\` (${colListSql}) VALUES`);
+        lines.push(`${tuples.join(',\n')};`);
+      }
+      lines.push('');
+    }
+
+    lines.push('COMMIT;');
+    lines.push('SET FOREIGN_KEY_CHECKS = 1;');
+    return lines.join('\n');
+  }
+
   public getExportArtifact(artifact: ExportArtifactKey): {
     filename: string;
     contentType: string;
     content: Buffer;
   } {
-    this.getDb();
+    const db = this.getDb();
+    const todayStamp = new Date().toISOString().slice(0, 10);
     switch (artifact) {
       case 'migration':
         return {
@@ -2584,6 +2918,33 @@ export class StarStudioDatabase {
           filename: 'relatorio_validacao_clientes_os.json',
           contentType: 'application/json; charset=utf-8',
           content: Buffer.from(JSON.stringify(this.getValidationReport(), null, 2), 'utf8'),
+        };
+      case 'live-sqlite': {
+        const tmpFile = path.join(
+          os.tmpdir(),
+          `star_studio_snapshot_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.sqlite`
+        );
+        try {
+          const escaped = tmpFile.replace(/'/g, "''");
+          db.exec(`VACUUM INTO '${escaped}';`);
+          return {
+            filename: `star_studio_car_${todayStamp}.sqlite`,
+            contentType: 'application/vnd.sqlite3',
+            content: fs.readFileSync(tmpFile),
+          };
+        } finally {
+          try {
+            if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+          } catch {
+            // Ignore temp cleanup errors
+          }
+        }
+      }
+      case 'desktop-sync-sql':
+        return {
+          filename: `star_desktop_sync_${todayStamp}.sql`,
+          contentType: 'application/sql; charset=utf-8',
+          content: Buffer.from(this.generateLiveMysqlSyncSql(db), 'utf8'),
         };
     }
   }
