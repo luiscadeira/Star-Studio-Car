@@ -569,6 +569,57 @@ export async function saveAppSettings(payload: Record<string, unknown>): Promise
   return { settings: data.settings, updatedAt: data.updatedAt };
 }
 
+export interface WorkspaceStatePayload {
+  services: unknown[] | null;
+  expenses: unknown[] | null;
+  appointments: unknown[] | null;
+  updatedAt: string | null;
+}
+
+export async function fetchWorkspaceState(): Promise<WorkspaceStatePayload> {
+  const data = await apiJson<{ ok: true } & WorkspaceStatePayload>('/api/db/workspace');
+  return {
+    services: data.services,
+    expenses: data.expenses,
+    appointments: data.appointments,
+    updatedAt: data.updatedAt,
+  };
+}
+
+export async function saveWorkspaceState(payload: {
+  services?: unknown[];
+  expenses?: unknown[];
+  appointments?: unknown[];
+}): Promise<{ saved: string[]; updatedAt: string }> {
+  const data = await apiJson<{ ok: true; saved: string[]; updatedAt: string }>(
+    '/api/db/workspace',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+  return { saved: data.saved, updatedAt: data.updatedAt };
+}
+
+export async function migrateWorkspaceState(payload: {
+  services?: unknown[];
+  expenses?: unknown[];
+  appointments?: unknown[];
+}): Promise<{
+  merged: { services: number; expenses: number; appointments: number };
+  state: WorkspaceStatePayload;
+}> {
+  const data = await apiJson<{
+    ok: true;
+    merged: { services: number; expenses: number; appointments: number };
+    state: WorkspaceStatePayload;
+  }>('/api/db/workspace/migrate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return { merged: data.merged, state: data.state };
+}
+
 // Veículos
 export async function fetchVehicles(params: {
   search?: string;

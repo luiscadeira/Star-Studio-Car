@@ -18,7 +18,10 @@ import {
   fetchAppSettings,
   fetchDashboard,
   fetchEmitente,
+  fetchWorkspaceState,
+  migrateWorkspaceState,
   saveAppSettings,
+  saveWorkspaceState,
   updateEmitente,
 } from './utils/starModulesApi';
 import { fetchDbOsDetail } from './utils/starDbApi';
@@ -102,11 +105,14 @@ import {
 } from 'lucide-react';
 
 const STORAGE_KEYS = {
+  theme: 'star_studio_car_theme_v1',
+} as const;
+
+const LEGACY_STORAGE_KEYS = {
   appointments: 'star_studio_car_appointments_v1',
   services: 'star_studio_car_services_v1',
   settings: 'star_studio_car_settings_v1',
   expenses: 'star_studio_car_expenses_v1',
-  theme: 'star_studio_car_theme_v1',
 } as const;
 
 function loadThemeMode(): ThemeMode {
@@ -119,23 +125,22 @@ function loadThemeMode(): ThemeMode {
   return 'light';
 }
 
-function loadStored<T>(key: string, fallback: T): T {
+function readLegacyJson<T>(key: string): { exists: boolean; value: T | null } {
   try {
     const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as T;
-    return parsed ?? fallback;
+    if (raw === null) return { exists: false, value: null };
+    return { exists: true, value: JSON.parse(raw) as T };
   } catch {
-    return fallback;
+    return { exists: false, value: null };
   }
 }
 
-function loadAppointments(): Appointment[] {
-  const list = loadStored<Partial<Appointment>[]>(STORAGE_KEYS.appointments, [
-    INITIAL_APPOINTMENT,
-  ]);
-  if (!Array.isArray(list)) return [INITIAL_APPOINTMENT];
-  return list.map(normalizeAppointment);
+function removeLegacyKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function nextOrderNumber(appointments: Appointment[], type: RecordType = 'agendamento'): string {
@@ -318,47 +323,24 @@ function buildBlankAppointment(
 }
 
 export default function App() {
-  const [appointments, setAppointments] = useState<Appointment[]>(loadAppointments);
-  const [expenses, setExpenses] = useState<StudioExpense[]>(() =>
-    loadStored<StudioExpense[]>(STORAGE_KEYS.expenses, [])
-  );
-  const [services, setServices] = useState<StudioService[]>(() =>
-    loadStored<StudioService[]>(STORAGE_KEYS.services, DEFAULT_SERVICES)
-  );
-  const [settings, setSettings] = useState<StudioSettings>(() => {
-    const raw = loadStored<Partial<StudioSettings>>(STORAGE_KEYS.settings, DEFAULT_STUDIO_SETTINGS);
-    const merged: StudioSettings = {
-      ...DEFAULT_STUDIO_SETTINGS,
-      ...raw,
-      studioLegalName: raw.studioLegalName ?? DEFAULT_STUDIO_SETTINGS.studioLegalName,
-      studioCnpj: raw.studioCnpj || DEFAULT_STUDIO_SETTINGS.studioCnpj,
-      studioIe: raw.studioIe ?? DEFAULT_STUDIO_SETTINGS.studioIe,
-      studioPhone: raw.studioPhone || DEFAULT_STUDIO_SETTINGS.studioPhone,
-      studioWhatsapp: raw.studioWhatsapp || DEFAULT_STUDIO_SETTINGS.studioWhatsapp,
-      studioEmail: raw.studioEmail || DEFAULT_STUDIO_SETTINGS.studioEmail,
-      addressCep: raw.addressCep || DEFAULT_STUDIO_SETTINGS.addressCep,
-      addressStreet: raw.addressStreet || DEFAULT_STUDIO_SETTINGS.addressStreet,
-      addressNumber: raw.addressNumber || DEFAULT_STUDIO_SETTINGS.addressNumber,
-      addressNeighborhood: raw.addressNeighborhood || DEFAULT_STUDIO_SETTINGS.addressNeighborhood,
-      addressCity: raw.addressCity || DEFAULT_STUDIO_SETTINGS.addressCity,
-      addressState: raw.addressState || DEFAULT_STUDIO_SETTINGS.addressState,
-      studioInstagram: raw.studioInstagram ?? DEFAULT_STUDIO_SETTINGS.studioInstagram,
-      studioFacebook: raw.studioFacebook ?? DEFAULT_STUDIO_SETTINGS.studioFacebook,
-      studioWebsite: raw.studioWebsite ?? DEFAULT_STUDIO_SETTINGS.studioWebsite,
-      studioGoogleBusiness: raw.studioGoogleBusiness ?? DEFAULT_STUDIO_SETTINGS.studioGoogleBusiness,
-      acceptedPaymentMethods:
-        Array.isArray(raw.acceptedPaymentMethods) && raw.acceptedPaymentMethods.length > 0
-          ? raw.acceptedPaymentMethods
-          : DEFAULT_STUDIO_SETTINGS.acceptedPaymentMethods,
-      pixKeyType: raw.pixKeyType || inferPixKeyType(raw.pixKey || DEFAULT_STUDIO_SETTINGS.pixKey),
-      pixKey: raw.pixKey || DEFAULT_STUDIO_SETTINGS.pixKey,
-      pixCity:
-        raw.pixCity && raw.pixCity !== 'BRASIL'
-          ? raw.pixCity
-          : DEFAULT_STUDIO_SETTINGS.pixCity,
-    };
-    return merged;
-  });
+  const [appointments, setAppointments] = useState<Appointment[]>([INITIAL_APPOINTMENT]);
+  const [expenses, setExpenses] = useState<StudioExpense[]>([]);
+  const [services, setServices] = useState<StudioService[]>(DEFAULT_SERVICES);
+  const [settings, setSettings] = useState<StudioSettings>(() => ({
+    ...DEFAULT_STUDIO_SETTINGS,
+    acceptedPaymentMethods: DEFAULT_STUDIO_SETTINGS.acceptedPaymentMethods,
+    pixKeyType: inferPixKeyType(DEFAULT_STUDIO_SETTINGS.pixKey),
+    pixKey: DEFAULT_STUDIO_SETTINGS.pixKey,
+    pixCity: DEFAULT_STUDIO_SETTINGS.pixCity,
+  }));
+  const workspaceHydratedRef = useRef(false);
+  const workspaceSyncTimerRef = useRef<number | null>(null);
+  const dirtyWorkspaceSlicesRef = useRef<Set<'appointments' | 'expenses' | 'services'>>(new Set());
+  const skipNextWorkspaceSaveRef = useRef<{
+    appointments: boolean;
+    expenses: boolean;
+    services: boolean;
+  }>({ appointments: false, expenses: false, services: false });
 
   const [activeView, setActiveView] = useState<ActiveView>('inicio');
   const [draft, setDraft] = useState<Appointment>(() =>
@@ -609,62 +591,206 @@ export default function App() {
           // Fallback silently offline
         });
     }
-    Promise.allSettled([fetchAppSettings(), fetchEmitente()]).then(([cfgRes, emRes]) => {
-      if (!active) return;
-      if (cfgRes.status === 'fulfilled' && cfgRes.value.settings) {
-        const remote = cfgRes.value.settings as Partial<StudioSettings>;
-        setSettings((prev) => ({
-          ...prev,
-          ...remote,
-        }));
+    const canWriteWorkspace = Boolean(
+      authUser.isAdmin ||
+        authUser.permissions.criarEditar ||
+        authUser.permissions.editor ||
+        authUser.permissions.servicos ||
+        authUser.permissions.lancamentos ||
+        authUser.permissions.configuracoes
+    );
+
+    const legacyAppointments = readLegacyJson<Partial<Appointment>[]>(LEGACY_STORAGE_KEYS.appointments);
+    const legacyExpenses = readLegacyJson<StudioExpense[]>(LEGACY_STORAGE_KEYS.expenses);
+    const legacyServices = readLegacyJson<StudioService[]>(LEGACY_STORAGE_KEYS.services);
+    const legacySettings = readLegacyJson<Partial<StudioSettings>>(LEGACY_STORAGE_KEYS.settings);
+
+    const hasLegacyWorkspace =
+      (legacyAppointments.exists && Array.isArray(legacyAppointments.value) && legacyAppointments.value.length > 0) ||
+      (legacyExpenses.exists && Array.isArray(legacyExpenses.value) && legacyExpenses.value.length > 0) ||
+      (legacyServices.exists && Array.isArray(legacyServices.value) && legacyServices.value.length > 0);
+
+    Promise.allSettled([fetchAppSettings(), fetchEmitente(), fetchWorkspaceState()]).then(
+      async ([cfgRes, emRes, wsRes]) => {
+        if (!active) return;
+
+        // Settings hydration + safe one-time migration from legacy localStorage
+        if (cfgRes.status === 'fulfilled') {
+          if (cfgRes.value.settings) {
+            const remote = cfgRes.value.settings as Partial<StudioSettings>;
+            setSettings((prev) => ({
+              ...prev,
+              ...remote,
+            }));
+            if (legacySettings.exists) {
+              removeLegacyKey(LEGACY_STORAGE_KEYS.settings);
+            }
+          } else if (
+            legacySettings.exists &&
+            legacySettings.value &&
+            typeof legacySettings.value === 'object' &&
+            (authUser.isAdmin || (authUser.permissions.configuracoes && authUser.permissions.criarEditar))
+          ) {
+            try {
+              const saved = await saveAppSettings(legacySettings.value as Record<string, unknown>);
+              if (active) {
+                setSettings((prev) => ({
+                  ...prev,
+                  ...(saved.settings as Partial<StudioSettings>),
+                }));
+              }
+              removeLegacyKey(LEGACY_STORAGE_KEYS.settings);
+            } catch {
+              // Keep legacy key until server confirms migration
+            }
+          }
+        }
+
+        if (emRes.status === 'fulfilled') {
+          applyEmitenteToSettings(emRes.value);
+        }
+
+        // Workspace hydration (appointments drafts, quick expenses, quick services) from SQLite
+        if (wsRes.status === 'fulfilled') {
+          let activeState = wsRes.value;
+          if (hasLegacyWorkspace && canWriteWorkspace) {
+            try {
+              const migrated = await migrateWorkspaceState({
+                appointments: Array.isArray(legacyAppointments.value)
+                  ? legacyAppointments.value
+                  : undefined,
+                expenses: Array.isArray(legacyExpenses.value) ? legacyExpenses.value : undefined,
+                services: Array.isArray(legacyServices.value) ? legacyServices.value : undefined,
+              });
+              activeState = migrated.state;
+              removeLegacyKey(LEGACY_STORAGE_KEYS.appointments);
+              removeLegacyKey(LEGACY_STORAGE_KEYS.expenses);
+              removeLegacyKey(LEGACY_STORAGE_KEYS.services);
+              const totalAdded =
+                migrated.merged.appointments + migrated.merged.expenses + migrated.merged.services;
+              if (active && totalAdded > 0) {
+                showToast(`${totalAdded} registro(s) local(is) migrado(s) para o banco SQLite.`);
+              }
+            } catch {
+              // Keep legacy keys safely until migration succeeds
+            }
+          } else {
+            if (legacyAppointments.exists && !hasLegacyWorkspace) {
+              removeLegacyKey(LEGACY_STORAGE_KEYS.appointments);
+            }
+            if (legacyExpenses.exists && !hasLegacyWorkspace) {
+              removeLegacyKey(LEGACY_STORAGE_KEYS.expenses);
+            }
+            if (legacyServices.exists && !hasLegacyWorkspace) {
+              removeLegacyKey(LEGACY_STORAGE_KEYS.services);
+            }
+          }
+
+          if (!active) return;
+          if (Array.isArray(activeState.appointments) && activeState.appointments.length > 0) {
+            skipNextWorkspaceSaveRef.current.appointments = true;
+            setAppointments(
+              (activeState.appointments as Partial<Appointment>[]).map(normalizeAppointment)
+            );
+          }
+          if (Array.isArray(activeState.expenses)) {
+            skipNextWorkspaceSaveRef.current.expenses = true;
+            setExpenses(activeState.expenses as StudioExpense[]);
+          }
+          if (Array.isArray(activeState.services) && activeState.services.length > 0) {
+            skipNextWorkspaceSaveRef.current.services = true;
+            setServices(activeState.services as StudioService[]);
+          }
+          workspaceHydratedRef.current = true;
+        }
       }
-      if (emRes.status === 'fulfilled') {
-        applyEmitenteToSettings(emRes.value);
-      }
-    });
+    );
     return () => {
       active = false;
+      if (workspaceSyncTimerRef.current !== null) {
+        window.clearTimeout(workspaceSyncTimerRef.current);
+        workspaceSyncTimerRef.current = null;
+      }
     };
-  }, [authUser, applyEmitenteToSettings]);
+  }, [authUser, applyEmitenteToSettings, showToast]);
 
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser) {
+      workspaceHydratedRef.current = false;
+      dirtyWorkspaceSlicesRef.current.clear();
+      return;
+    }
     if (!canAccessView(authUser, activeView)) {
       setActiveView(getDefaultViewForUser(authUser));
     }
   }, [authUser, activeView]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.appointments, JSON.stringify(appointments));
-    } catch {
-      showToast('Espaço local cheio. Remova fotos antigas ou exporte backup.', true);
-    }
-  }, [appointments, showToast]);
+  const scheduleWorkspaceSave = useCallback(
+    (slice: 'appointments' | 'expenses' | 'services') => {
+      if (!authUser || !workspaceHydratedRef.current) return;
+      const canWrite = Boolean(
+        authUser.isAdmin ||
+          authUser.permissions.criarEditar ||
+          authUser.permissions.editor ||
+          authUser.permissions.servicos ||
+          authUser.permissions.lancamentos
+      );
+      if (!canWrite) return;
+      dirtyWorkspaceSlicesRef.current.add(slice);
+      if (workspaceSyncTimerRef.current !== null) {
+        window.clearTimeout(workspaceSyncTimerRef.current);
+      }
+      workspaceSyncTimerRef.current = window.setTimeout(() => {
+        const pending = new Set(dirtyWorkspaceSlicesRef.current);
+        dirtyWorkspaceSlicesRef.current.clear();
+        const payload: {
+          services?: unknown[];
+          expenses?: unknown[];
+          appointments?: unknown[];
+        } = {};
+        if (pending.has('services')) payload.services = services;
+        if (pending.has('expenses')) payload.expenses = expenses;
+        if (pending.has('appointments')) payload.appointments = appointments;
+        if (Object.keys(payload).length === 0) return;
+        void saveWorkspaceState(payload).catch((err) => {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível sincronizar os dados com o banco SQLite.',
+            true
+          );
+        });
+      }, 450);
+    },
+    [authUser, appointments, expenses, services, showToast]
+  );
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.expenses, JSON.stringify(expenses));
-    } catch {
-      // Ignore storage quota errors
+    if (!workspaceHydratedRef.current) return;
+    if (skipNextWorkspaceSaveRef.current.appointments) {
+      skipNextWorkspaceSaveRef.current.appointments = false;
+      return;
     }
-  }, [expenses]);
+    scheduleWorkspaceSave('appointments');
+  }, [appointments, scheduleWorkspaceSave]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.services, JSON.stringify(services));
-    } catch {
-      // Ignore storage quota errors
+    if (!workspaceHydratedRef.current) return;
+    if (skipNextWorkspaceSaveRef.current.expenses) {
+      skipNextWorkspaceSaveRef.current.expenses = false;
+      return;
     }
-  }, [services]);
+    scheduleWorkspaceSave('expenses');
+  }, [expenses, scheduleWorkspaceSave]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
-    } catch {
-      showToast('Espaço local cheio ao salvar configurações/ícone.', true);
+    if (!workspaceHydratedRef.current) return;
+    if (skipNextWorkspaceSaveRef.current.services) {
+      skipNextWorkspaceSaveRef.current.services = false;
+      return;
     }
-  }, [settings, showToast]);
+    scheduleWorkspaceSave('services');
+  }, [services, scheduleWorkspaceSave]);
 
   // Synchronize custom home-screen app icon between this browser and the server once on boot
   useEffect(() => {
@@ -1198,15 +1324,20 @@ export default function App() {
             window.clearTimeout(settingsSyncTimerRef.current);
           }
           settingsSyncTimerRef.current = window.setTimeout(() => {
-            void saveAppSettings(next as unknown as Record<string, unknown>).catch(() => {
-              // Keeps localStorage copy if momentarily offline
+            void saveAppSettings(next as unknown as Record<string, unknown>).catch((err) => {
+              showToast(
+                err instanceof Error
+                  ? err.message
+                  : 'Não foi possível salvar as configurações no banco SQLite.',
+                true
+              );
             });
           }, 500);
         }
         return next;
       });
     },
-    [authUser]
+    [authUser, showToast]
   );
 
   const handleExportBackup = useCallback(() => {
@@ -2128,6 +2259,7 @@ export default function App() {
 
             {activeView === 'configuracoes' && canAccessView(authUser, 'configuracoes') && (
               <StudioSettingsView
+                isAdmin={isAdminUser}
                 canCreateEdit={canCreateEdit}
                 canExportSql={canExportSql}
                 settings={settings}

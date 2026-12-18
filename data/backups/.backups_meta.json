@@ -1,0 +1,31 @@
+{
+  "manual_20261218_20-08-18_846b.sqlite": {
+    "kind": "manual",
+    "sha256": "dab650aed4b969d66affa12a6e28a7848162c59011e5e0d901a46a5b4470679e",
+    "createdAt": "2026-12-18T20:08:18.848Z",
+    "createdBy": "Teste E2E",
+    "note": "Verificação Etapa 2",
+    "rowsSummary": {
+      "clientes": 170,
+      "carros": 213,
+      "os": 368,
+      "lancamentos": 297,
+      "agendamentos": 7,
+      "usuarios": 1
+    },
+    "tablesCount": 38,
+    "lastVerifiedAt": "2026-12-18T20:08:18.886Z",
+    "lastVerifyOk": true
+  },
+  "star_08.12.2026_backup_original.sql": {
+    "kind": "original_sql",
+    "sha256": "1ebc80dc8a9c7dc843d8b7a1a6152ab673d8d8c588cced82e5f54bfa6d3179f5",
+    "createdAt": "2026-12-18T18:50:31.389Z",
+    "createdBy": "Backup base original",
+    "note": "Cópia SQL original preservada fora da pasta pública",
+    "rowsSummary": null,
+    "tablesCount": null,
+    "lastVerifiedAt": null,
+    "lastVerifyOk": null
+  }
+}

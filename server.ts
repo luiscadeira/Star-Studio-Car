@@ -8,6 +8,7 @@ import { StarStudioModules } from './server/starDatabaseModules.ts';
 import { StarStudioAuth, type AuthUserProfile, type UserPermissions } from './server/starAuth.ts';
 import { StarClientPortal, type ClientPortalUser } from './server/starClientPortal.ts';
 import { StarCms } from './server/starCms.ts';
+import { StarBackupManager } from './server/starBackupManager.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -643,6 +644,31 @@ async function startServer(): Promise<void> {
   } catch (err) {
     console.error('Aviso ao inicializar CMS do site:', err instanceof Error ? err.message : err);
   }
+  const starBackupManager = new StarBackupManager(starDb, () => {
+    try {
+      starAuth.init();
+    } catch {
+      // Non-fatal re-init
+    }
+    try {
+      starClientPortal.init();
+    } catch {
+      // Non-fatal re-init
+    }
+    try {
+      starCms.init();
+    } catch {
+      // Non-fatal re-init
+    }
+  });
+  const autoBackupTimer = setInterval(() => {
+    try {
+      starBackupManager.runAutoBackupIfDue();
+    } catch (err) {
+      console.error('Aviso no backup automático:', err instanceof Error ? err.message : err);
+    }
+  }, 60 * 60 * 1000);
+  autoBackupTimer.unref();
 
   type AuthedRequest = Request & { authUser?: AuthUserProfile };
   type ClientAuthedRequest = Request & { clientUser?: ClientPortalUser; clientToken?: string };
@@ -983,11 +1009,19 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Block direct unauthenticated static serving of raw .sql dumps inside public/assets
+  // Block direct unauthenticated static serving of raw database/backup files
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (/\.sql(?:$|\?)/i.test(req.path) && !req.path.startsWith('/api/')) {
-      res.status(403).type('text/plain').send('Acesso direto a arquivos SQL bloqueado.');
-      return;
+    if (!req.path.startsWith('/api/')) {
+      let decodedPath = req.path;
+      try {
+        decodedPath = decodeURIComponent(req.path);
+      } catch {
+        // Keep raw path if malformed encoding
+      }
+      if (/\.(?:sql|sqlite|sqlite-wal|sqlite-shm|db|bak)(?:$|[/?#])/i.test(decodedPath)) {
+        res.status(403).type('text/plain').send('Acesso direto a arquivos de banco de dados bloqueado.');
+        return;
+      }
     }
     next();
   });
@@ -1397,6 +1431,15 @@ async function startServer(): Promise<void> {
         }
         entry.count += 1;
       } else {
+        if (cmsLeadRateMap.size >= 500) {
+          for (const [k, v] of cmsLeadRateMap.entries()) {
+            if (v.resetAt <= now) cmsLeadRateMap.delete(k);
+          }
+          if (cmsLeadRateMap.size >= 500) {
+            const oldestKey = cmsLeadRateMap.keys().next().value;
+            if (oldestKey) cmsLeadRateMap.delete(oldestKey);
+          }
+        }
         cmsLeadRateMap.set(clientIp, { count: 1, resetAt: now + 15 * 60 * 1000 });
       }
       try {
@@ -1695,6 +1738,158 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Secure database backup & recovery routes (private storage in data/backups, admin-only)
+  app.get(
+    '/api/db/backups',
+    requireAppHeader,
+    requireAdmin,
+    (_req: Request, res: Response) => {
+      try {
+        res.json({ ok: true, ...starBackupManager.listBackups() });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao listar backups.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/backups',
+    verifySameOriginMutation,
+    requireAdmin,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const note = typeof req.body?.note === 'string' ? req.body.note : '';
+        const backup = starBackupManager.createBackup(
+          'manual',
+          actor?.nome || actor?.email || 'Administrador',
+          note
+        );
+        res.status(201).json({ ok: true, backup });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao criar backup.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/backups/config',
+    verifySameOriginMutation,
+    requireAdmin,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const config = starBackupManager.saveConfig({
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          intervalHours:
+            body.intervalHours !== undefined ? Number(body.intervalHours) : undefined,
+          keepCount: body.keepCount !== undefined ? Number(body.keepCount) : undefined,
+        });
+        res.json({ ok: true, config });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Configuração de backup inválida.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/backups/verify',
+    verifySameOriginMutation,
+    requireAdmin,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        const filename = String(req.body?.filename ?? '');
+        const result = starBackupManager.verifyBackup(filename);
+        res.json({ ok: true, result });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao verificar backup.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/backups/restore',
+    verifySameOriginMutation,
+    requireAdmin,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        if (body.confirmRestore !== true) {
+          res.status(400).json({
+            ok: false,
+            error: 'Confirme explicitamente a restauração do banco antes de continuar.',
+          });
+          return;
+        }
+        const filename = String(body.filename ?? '');
+        const actor = (req as AuthedRequest).authUser;
+        const result = starBackupManager.restoreBackup(
+          filename,
+          actor?.nome || actor?.email || 'Administrador'
+        );
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao restaurar backup.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/backups/:filename/download',
+    requireAppHeader,
+    requireAdmin,
+    (req: Request, res: Response) => {
+      try {
+        const file = starBackupManager.getBackupDownload(String(req.params.filename ?? ''));
+        res.setHeader('Content-Type', file.contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(file.fullPath);
+      } catch (err) {
+        res.status(404).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Backup não encontrado.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/db/backups/:filename',
+    requireAppHeader,
+    requireAdmin,
+    (req: Request, res: Response) => {
+      try {
+        starBackupManager.deleteBackup(String(req.params.filename ?? ''));
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível excluir o backup.',
+        });
+      }
+    }
+  );
+
   const parsePosInt = (raw: unknown): number | null => {
     const s = String(raw ?? '');
     if (!/^\d+$/.test(s)) return null;
@@ -1913,6 +2108,76 @@ async function startServer(): Promise<void> {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao salvar configurações.',
+        });
+      }
+    }
+  );
+
+  // Operational Workspace persistence (replaces browser localStorage for services, expenses, and drafts)
+  app.get('/api/db/workspace', requireAppHeader, (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...starModules.getWorkspaceState() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar dados operacionais.',
+      });
+    }
+  });
+
+  app.put(
+    '/api/db/workspace',
+    verifySameOriginMutation,
+    requirePerm(
+      (p) => p.criarEditar || p.editor || p.servicos || p.lancamentos,
+      'Permissão insuficiente para atualizar dados operacionais.'
+    ),
+    express.json({ limit: '8mb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        res.json(
+          starModules.saveWorkspaceState({
+            services: body.services,
+            expenses: body.expenses,
+            appointments: body.appointments,
+          })
+        );
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao salvar dados operacionais.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/workspace/migrate',
+    verifySameOriginMutation,
+    requirePerm(
+      (p) => p.criarEditar || p.editor || p.servicos || p.lancamentos || p.configuracoes,
+      'Permissão insuficiente para migrar registros locais.'
+    ),
+    express.json({ limit: '8mb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        res.json(
+          starModules.migrateLegacyWorkspace({
+            services: body.services,
+            expenses: body.expenses,
+            appointments: body.appointments,
+          })
+        );
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao migrar registros locais para o banco.',
         });
       }
     }

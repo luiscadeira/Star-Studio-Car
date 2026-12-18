@@ -362,17 +362,11 @@ export class StarStudioDatabase {
 
   constructor(rootDir: string) {
     this.rootDir = path.resolve(rootDir);
-    this.sourceSqlPath = safeJoin(
-      this.rootDir,
-      'public',
-      'assets',
-      'aistudio',
-      'star_08.12.2026_1ebc80dc.sql'
-    );
     this.dataDir = safeJoin(this.rootDir, 'data');
     this.backupsDir = safeJoin(this.dataDir, 'backups');
     this.sqlitePath = safeJoin(this.dataDir, 'star_studio.sqlite');
     this.backupSqlPath = safeJoin(this.backupsDir, 'star_08.12.2026_backup_original.sql');
+    this.sourceSqlPath = this.backupSqlPath;
     this.updatedSqlPath = safeJoin(this.dataDir, 'star_08.12.2026_atualizado.sql');
     this.migrationSqlPath = safeJoin(this.dataDir, 'migration_numero_cadastro.sql');
     this.metaPath = safeJoin(this.dataDir, 'migration_meta.json');
@@ -1563,6 +1557,102 @@ export class StarStudioDatabase {
 
   public getConnection(): DatabaseSync {
     return this.getDb();
+  }
+
+  public getSqlitePath(): string {
+    return this.sqlitePath;
+  }
+
+  public getBackupsDir(): string {
+    return this.backupsDir;
+  }
+
+  public replaceLiveDatabase(sourceBackupPath: string): void {
+    const resolvedSource = path.resolve(sourceBackupPath);
+    if (!resolvedSource.startsWith(this.backupsDir + path.sep)) {
+      throw new Error('Caminho de backup fora do diretório permitido.');
+    }
+    if (!resolvedSource.toLowerCase().endsWith('.sqlite') || !fs.existsSync(resolvedSource)) {
+      throw new Error('Arquivo de backup SQLite inválido ou inexistente.');
+    }
+
+    const stagingPath = `${this.sqlitePath}.restoring`;
+    const prevPath = `${this.sqlitePath}.prev`;
+
+    // Stage a clean copy first before closing the live connection
+    fs.copyFileSync(resolvedSource, stagingPath);
+
+    try {
+      if (this.db) {
+        try {
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // Ignore checkpoint warning before closing
+        }
+        try {
+          this.db.close();
+        } catch {
+          // Ignore close error
+        }
+        this.db = null;
+      }
+
+      if (fs.existsSync(this.sqlitePath)) {
+        fs.copyFileSync(this.sqlitePath, prevPath);
+      }
+
+      // Remove stale WAL/SHM files so the restored snapshot opens cleanly
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecar = `${this.sqlitePath}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          fs.unlinkSync(sidecar);
+        }
+      }
+
+      fs.renameSync(stagingPath, this.sqlitePath);
+
+      const reopened = new DatabaseSync(this.sqlitePath);
+      reopened.exec('PRAGMA foreign_keys = ON;');
+      const integrityRow = reopened.prepare('PRAGMA integrity_check;').get() as
+        | { integrity_check?: string }
+        | undefined;
+      if (integrityRow?.integrity_check !== 'ok') {
+        reopened.close();
+        throw new Error('O banco restaurado falhou na verificação de integridade.');
+      }
+
+      this.db = reopened;
+      if (fs.existsSync(prevPath)) {
+        fs.unlinkSync(prevPath);
+      }
+    } catch (err) {
+      // Roll back to previous live DB if anything fails
+      try {
+        if (fs.existsSync(stagingPath)) fs.unlinkSync(stagingPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      if (fs.existsSync(prevPath)) {
+        try {
+          for (const suffix of ['-wal', '-shm']) {
+            const sidecar = `${this.sqlitePath}${suffix}`;
+            if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+          }
+          fs.renameSync(prevPath, this.sqlitePath);
+        } catch {
+          // Leave prevPath in place for manual recovery if rename fails
+        }
+      }
+      try {
+        if (!this.db && fs.existsSync(this.sqlitePath)) {
+          this.db = new DatabaseSync(this.sqlitePath);
+          this.db.exec('PRAGMA foreign_keys = ON;');
+        }
+      } catch {
+        // Caller will surface the error
+      }
+      throw err;
+    }
   }
 
   private computeAllDuplicateGroups(): {

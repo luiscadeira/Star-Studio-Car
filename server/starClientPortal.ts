@@ -1303,39 +1303,34 @@ export class StarClientPortal {
     }
 
     const codigo = cleanStr(input.codigo, 20).toUpperCase();
-    const telInputTail = phoneTail9(input.telefone);
-    let verified = false;
-
-    if (codigo) {
-      const codeRow = db
-        .prepare(`
-          SELECT id, expires_at
-          FROM recuperacao_senhas_clientes
-          WHERE usuario_cliente_id = ? AND codigo_hash = ? AND usado = 0
-          ORDER BY id DESC LIMIT 1
-        `)
-        .get(row.idUsuarioCliente, hashToken(codigo)) as { id: number; expires_at: number } | undefined;
-
-      if (codeRow && codeRow.expires_at > Date.now()) {
-        verified = true;
-        db.prepare('UPDATE recuperacao_senhas_clientes SET usado = 1 WHERE id = ?').run(codeRow.id);
-      }
-    } else if (telInputTail && telInputTail.length >= 8) {
-      const t1 = phoneTail9(row.telefone);
-      const t2 = phoneTail9(row.celular);
-      if ((t1 && t1 === telInputTail) || (t2 && t2 === telInputTail)) {
-        verified = true;
-      }
-    }
-
-    if (!verified) {
+    if (!codigo) {
       this.recordFailure(rateKey);
       return {
         ok: false,
         status: 400,
-        error: 'Os dados informados (telefone ou código de recuperação) não conferem.',
+        error: 'Informe o código de recuperação gerado pelo estúdio para redefinir sua senha.',
       };
     }
+
+    const codeRow = db
+      .prepare(`
+        SELECT id, expires_at
+        FROM recuperacao_senhas_clientes
+        WHERE usuario_cliente_id = ? AND codigo_hash = ? AND usado = 0
+        ORDER BY id DESC LIMIT 1
+      `)
+      .get(row.idUsuarioCliente, hashToken(codigo)) as { id: number; expires_at: number } | undefined;
+
+    if (!codeRow || codeRow.expires_at <= Date.now()) {
+      this.recordFailure(rateKey);
+      return {
+        ok: false,
+        status: 400,
+        error: 'Código de recuperação inválido ou expirado. Solicite um novo código ao estúdio.',
+      };
+    }
+
+    db.prepare('UPDATE recuperacao_senhas_clientes SET usado = 1 WHERE id = ?').run(codeRow.id);
 
     this.failedAttempts.delete(rateKey);
     const nextHash = bcrypt.hashSync(novaSenha, 10);

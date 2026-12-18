@@ -364,8 +364,6 @@ export function ClientPortalView({
 
   // Forgot password state
   const [recEmail, setRecEmail] = useState('');
-  const [recMethod, setRecMethod] = useState<'telefone' | 'codigo'>('telefone');
-  const [recTelefone, setRecTelefone] = useState('');
   const [recCodigo, setRecCodigo] = useState('');
   const [recNewPassword, setRecNewPassword] = useState('');
   const [recLoading, setRecLoading] = useState(false);
@@ -556,8 +554,7 @@ export function ClientPortalView({
     try {
       const res = await resetClientPassword({
         email: recEmail.trim(),
-        telefone: recMethod === 'telefone' ? recTelefone : undefined,
-        codigo: recMethod === 'codigo' ? recCodigo.trim() : undefined,
+        codigo: recCodigo.trim(),
         novaSenha: recNewPassword,
       });
       setRecSuccess(res.message);
@@ -745,10 +742,7 @@ export function ClientPortalView({
     } else {
       setRecEmail('');
     }
-    if (regTelefone.replace(/\D/g, '').length >= 10) {
-      setRecTelefone(regTelefone);
-    }
-    setRecMethod('telefone');
+    setRecCodigo('');
     setAuthMode('forgot');
   };
 
@@ -1712,60 +1706,22 @@ export function ClientPortalView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRecMethod('telefone')}
-                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                    recMethod === 'telefone'
-                      ? 'border-[#111418] bg-[#111418] text-white'
-                      : 'border-[#E3E6EC] bg-[#FAFBFD] text-[#525B67]'
-                  }`}
-                >
-                  Confirmar telefone
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRecMethod('codigo')}
-                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                    recMethod === 'codigo'
-                      ? 'border-[#111418] bg-[#111418] text-white'
-                      : 'border-[#E3E6EC] bg-[#FAFBFD] text-[#525B67]'
-                  }`}
-                >
-                  Código do estúdio
-                </button>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#111418]">
+                  Código único gerado pelo estúdio (ex: SC-A1B2C3)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={recCodigo}
+                  onChange={(e) => setRecCodigo(e.target.value.toUpperCase())}
+                  placeholder="SC-XXXXXX"
+                  className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-sm uppercase outline-none focus:border-[#9A5B13] focus:bg-white"
+                />
+                <p className="text-[11px] text-[#6E7785]">
+                  Por segurança, solicite um código temporário de recuperação ao estúdio pelo WhatsApp.
+                </p>
               </div>
-
-              {recMethod === 'telefone' ? (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-[#111418]">
-                    Telefone / WhatsApp cadastrado
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={recTelefone}
-                    onChange={(e) => setRecTelefone(maskPhone(e.target.value))}
-                    placeholder="(00) 00000-0000"
-                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm outline-none focus:border-[#9A5B13] focus:bg-white"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-[#111418]">
-                    Código gerado pelo estúdio (ex: SC-A1B2C3)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={recCodigo}
-                    onChange={(e) => setRecCodigo(e.target.value.toUpperCase())}
-                    placeholder="SC-XXXXXX"
-                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-sm uppercase outline-none focus:border-[#9A5B13] focus:bg-white"
-                  />
-                </div>
-              )}
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-[#111418]">Nova senha</label>

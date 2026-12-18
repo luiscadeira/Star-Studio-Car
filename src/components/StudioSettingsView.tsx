@@ -39,6 +39,7 @@ import {
 import { BrandMark } from './BrandMark';
 import { MapLinkPreview } from './MapLinkPreview';
 import { PWAInstallButton } from './PWAInstallButton';
+import { DatabaseBackupPanel } from './DatabaseBackupPanel';
 import {
   AlertCircle,
   Banknote,
@@ -68,6 +69,7 @@ import {
 } from 'lucide-react';
 
 interface StudioSettingsViewProps {
+  isAdmin?: boolean;
   canCreateEdit?: boolean;
   canExportSql?: boolean;
   settings: StudioSettings;
@@ -169,6 +171,7 @@ async function copyStringSafe(text: string): Promise<boolean> {
 }
 
 export function StudioSettingsView({
+  isAdmin = false,
   canCreateEdit = true,
   canExportSql = true,
   settings,
@@ -2023,18 +2026,24 @@ export function StudioSettingsView({
       </section>
 
       {/* 05. BANCO COMPARTILHADO (APP & DESKTOP) E BACKUP */}
-      {(canCreateEdit || canExportSql) && (
+      {(isAdmin || canCreateEdit || canExportSql) && (
         <section className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
           <SettingsAccordionHeader
             number="05."
             title="Banco Compartilhado (App & Desktop) e Backup"
-            summary="Sincronização ao vivo entre Celular e Desktop, exportação SQLite/MySQL e backup JSON"
+            summary="Backups privados automáticos/manuais, verificação de integridade, restauração segura e exportação"
             isOpen={openSections.backup}
             onToggle={() => toggleSection('backup')}
           />
 
           {openSections.backup && (
             <div className="divide-y divide-[#ECEFF3] border-t border-[#ECEFF3]">
+              {isAdmin && (
+                <DatabaseBackupPanel
+                  onNotify={onNotify}
+                  onDatabaseRestored={onReloadEmitenteFromDb}
+                />
+              )}
               {canExportSql && (
                 <div className="flex flex-col gap-3 bg-white p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
                   <div className="space-y-1">
@@ -2089,7 +2098,7 @@ export function StudioSettingsView({
 
               <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFD] p-5 sm:p-6">
                 <p className="text-xs text-[#525B67]">
-                  Exporte ou restaure configurações, tabela rápida e rascunhos locais em JSON.
+                  Exporte ou importe configurações, tabela rápida e rascunhos em JSON (persistidos diretamente no banco SQLite).
                 </p>
                 <div className="flex items-center gap-2">
                   {canCreateEdit && (

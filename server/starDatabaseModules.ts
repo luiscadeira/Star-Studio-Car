@@ -4231,6 +4231,175 @@ export class StarStudioModules {
     return { ok: true, settings: next, updatedAt: now };
   }
 
+  /* ========================= WORKSPACE OPERACIONAL (MIGRAÇÃO LOCALSTORAGE -> SQLITE) ========================= */
+  private readAppConfigArray(key: string): { items: unknown[] | null; updatedAt: string | null } {
+    const db = this.getDb();
+    const row = db
+      .prepare('SELECT value_json, updated_at FROM app_config WHERE key = ? LIMIT 1')
+      .get(key) as { value_json?: string; updated_at?: string | null } | undefined;
+    if (!row?.value_json) return { items: null, updatedAt: null };
+    try {
+      const parsed = JSON.parse(row.value_json);
+      if (Array.isArray(parsed)) {
+        return { items: parsed, updatedAt: row.updated_at ? String(row.updated_at) : null };
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+    return { items: null, updatedAt: null };
+  }
+
+  private sanitizeWorkspaceArray(key: 'services' | 'expenses' | 'appointments', raw: unknown[]): unknown[] {
+    const limit = key === 'expenses' ? 2000 : key === 'appointments' ? 500 : 300;
+    return raw
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .slice(0, limit)
+      .map((item) => {
+        const serialized = JSON.stringify(item);
+        // Guard against unexpectedly oversized individual entries
+        if (key !== 'appointments' && serialized.length > 20_000) {
+          throw new Error(`Registro de ${key} excede o tamanho máximo permitido.`);
+        }
+        if (key === 'appointments' && serialized.length > 1_800_000) {
+          throw new Error('Rascunho/agendamento excede o limite de tamanho (remova fotos muito grandes).');
+        }
+        return item;
+      });
+  }
+
+  public getWorkspaceState(): {
+    services: unknown[] | null;
+    expenses: unknown[] | null;
+    appointments: unknown[] | null;
+    updatedAt: string | null;
+  } {
+    const services = this.readAppConfigArray('studio_workspace_services');
+    const expenses = this.readAppConfigArray('studio_workspace_expenses');
+    const appointments = this.readAppConfigArray('studio_workspace_appointments');
+    const dates = [services.updatedAt, expenses.updatedAt, appointments.updatedAt]
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    return {
+      services: services.items,
+      expenses: expenses.items,
+      appointments: appointments.items,
+      updatedAt: dates.length > 0 ? dates[dates.length - 1] : null,
+    };
+  }
+
+  public saveWorkspaceState(input: {
+    services?: unknown;
+    expenses?: unknown;
+    appointments?: unknown;
+  }): { ok: true; saved: string[]; updatedAt: string } {
+    const db = this.getDb();
+    const now = nowDateTimeSQL();
+    const saved: string[] = [];
+
+    const mapping: Array<{ field: 'services' | 'expenses' | 'appointments'; dbKey: string }> = [
+      { field: 'services', dbKey: 'studio_workspace_services' },
+      { field: 'expenses', dbKey: 'studio_workspace_expenses' },
+      { field: 'appointments', dbKey: 'studio_workspace_appointments' },
+    ];
+
+    db.exec('BEGIN;');
+    try {
+      const stmt = db.prepare(`
+        INSERT INTO app_config (key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+      `);
+      for (const { field, dbKey } of mapping) {
+        if (field in input && Array.isArray(input[field])) {
+          const cleanList = this.sanitizeWorkspaceArray(field, input[field] as unknown[]);
+          stmt.run(dbKey, JSON.stringify(cleanList), now);
+          saved.push(field);
+        }
+      }
+      db.exec('COMMIT;');
+      return { ok: true, saved, updatedAt: now };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public migrateLegacyWorkspace(input: {
+    services?: unknown;
+    expenses?: unknown;
+    appointments?: unknown;
+  }): {
+    ok: true;
+    merged: { services: number; expenses: number; appointments: number };
+    state: {
+      services: unknown[] | null;
+      expenses: unknown[] | null;
+      appointments: unknown[] | null;
+      updatedAt: string | null;
+    };
+  } {
+    const db = this.getDb();
+    const now = nowDateTimeSQL();
+    const merged = { services: 0, expenses: 0, appointments: 0 };
+
+    const mergeById = (existing: unknown[] | null, incoming: unknown[]): { list: unknown[]; added: number } => {
+      const base = Array.isArray(existing) ? [...existing] : [];
+      const seenIds = new Set<string>();
+      for (const entry of base) {
+        if (entry && typeof entry === 'object' && 'id' in entry) {
+          const id = String((entry as Record<string, unknown>).id ?? '').trim();
+          if (id) seenIds.add(id);
+        }
+      }
+      let added = 0;
+      for (const entry of incoming) {
+        if (!entry || typeof entry !== 'object') continue;
+        const id = 'id' in entry ? String((entry as Record<string, unknown>).id ?? '').trim() : '';
+        if (id && seenIds.has(id)) continue;
+        if (id) seenIds.add(id);
+        base.push(entry);
+        added += 1;
+      }
+      return { list: base, added };
+    };
+
+    const mapping: Array<{ field: 'services' | 'expenses' | 'appointments'; dbKey: string }> = [
+      { field: 'services', dbKey: 'studio_workspace_services' },
+      { field: 'expenses', dbKey: 'studio_workspace_expenses' },
+      { field: 'appointments', dbKey: 'studio_workspace_appointments' },
+    ];
+
+    db.exec('BEGIN;');
+    try {
+      const stmt = db.prepare(`
+        INSERT INTO app_config (key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+      `);
+      for (const { field, dbKey } of mapping) {
+        const rawIncoming = input[field];
+        if (!Array.isArray(rawIncoming) || rawIncoming.length === 0) continue;
+        const cleanIncoming = this.sanitizeWorkspaceArray(field, rawIncoming);
+        const existing = this.readAppConfigArray(dbKey).items;
+        const { list, added } = mergeById(existing, cleanIncoming);
+        if (existing === null || added > 0) {
+          const capped = this.sanitizeWorkspaceArray(field, list);
+          stmt.run(dbKey, JSON.stringify(capped), now);
+          merged[field] = added;
+        }
+      }
+      db.exec('COMMIT;');
+      return {
+        ok: true,
+        merged,
+        state: this.getWorkspaceState(),
+      };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
   /* ========================= RELATÓRIO MEI (RECEITAS BRUTAS) ========================= */
   public getMeiReport(params: {
     startDate?: string;
