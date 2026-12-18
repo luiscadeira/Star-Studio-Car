@@ -77,7 +77,9 @@
 }
 
 /* Cohesive automotive-studio dark mode token mapping (preserves .keep-light-surface paper previews) */
-html.dark .bg-\[\#F5F6F8\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#F5F6F8\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F8F9FB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F8FAFC\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #0B0E13;
 }
 html.dark .bg-white:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -86,14 +88,19 @@ html.dark .bg-white:not(.keep-light-surface):not(.keep-light-surface *) {
 html.dark .bg-white\/95:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: rgba(19, 23, 31, 0.94);
 }
-html.dark .bg-\[\#FAFBFD\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#FAFBFD\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FAF8F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #181D27;
 }
 html.dark .bg-\[\#F7F8FA\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #1A202C;
 }
 html.dark .bg-\[\#F3F5F8\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .bg-\[\#F2F4F7\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#F2F4F7\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#EEF1F5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#E9ECF1\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#ECEFF3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#E3E6EC\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #1F2633;
 }
 html.dark .bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -103,13 +110,39 @@ html.dark .bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) .
   background-color: #232B39;
 }
 html.dark .bg-\[\#FBF4EB\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .bg-\[\#FBF7F0\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#FBF7F0\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FBF8F3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FEF6EB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FFF8F0\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FFFBF4\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FFFBEB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FEF3C7\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FDF0DF\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F5E7D2\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F5E7D4\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F5E6D3\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #241C12;
 }
-html.dark .bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#ECFDF3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#ECFDF5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F2F9F4\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#F2F9F5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#E4F4E9\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#D1FAE5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#D4ECD9\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #10281D;
 }
-html.dark .bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .bg-\[\#EFF6FF\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #132136;
+}
+html.dark .bg-\[\#F5F3FF\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#EDE9FE\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  background-color: #211A33;
+}
+html.dark .bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FDF2F2\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .bg-\[\#FEF2F2\]:not(.keep-light-surface):not(.keep-light-surface *) {
   background-color: #36191C;
 }
 
@@ -123,17 +156,26 @@ html.dark .hover\:bg-\[\#FAFBFD\]:not(.keep-light-surface):not(.keep-light-surfa
 html.dark .hover\:bg-\[\#F7F8FA\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
 html.dark .hover\:bg-\[\#F5F6F8\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
 html.dark .hover\:bg-\[\#F3F5F8\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
-html.dark .hover\:bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+html.dark .hover\:bg-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#E9ECF1\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
   background-color: #1F2633;
 }
 html.dark .hover\:bg-\[\#FBF4EB\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
-html.dark .hover\:bg-\[\#F6E8D5\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+html.dark .hover\:bg-\[\#F6E8D5\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#FDF0DF\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#F5E7D2\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
   background-color: #2B2115;
 }
-html.dark .hover\:bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+html.dark .hover\:bg-\[\#E7F3EC\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#E4F4E9\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#D4ECD9\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
   background-color: #143225;
 }
-html.dark .hover\:bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+html.dark .hover\:bg-\[\#EDE9FE\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
+  background-color: #2C2245;
+}
+html.dark .hover\:bg-\[\#FEE2E2\]:not(.keep-light-surface):not(.keep-light-surface *):hover,
+html.dark .hover\:bg-\[\#FDF2F2\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
   background-color: #3D1C20;
 }
 html.dark .focus\:bg-white:not(.keep-light-surface):not(.keep-light-surface *):focus {
@@ -160,13 +202,15 @@ html.dark .text-\[\#1F252C\]:not(.keep-light-surface):not(.keep-light-surface *)
 html.dark .text-\[\#2A3038\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #F1F3F6;
 }
-html.dark .text-\[\#3B424D\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#3B424D\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#4B5563\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #D2D8E1;
 }
 html.dark .text-\[\#525B67\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #A2ACB9;
 }
-html.dark .text-\[\#6E7785\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#6E7785\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#6B7280\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #8590A0;
 }
 html.dark .text-\[\#9AA3AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -179,19 +223,30 @@ html.dark .text-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *)
 html.dark .placeholder\:text-\[\#8A94A3\]:not(.keep-light-surface):not(.keep-light-surface *)::placeholder {
   color: #646F80;
 }
-html.dark .text-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#B45309\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#92400E\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #E5A95E;
 }
-html.dark .text-\[\#7E490D\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#7E490D\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#7A440B\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#78350F\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #F2C585;
 }
-html.dark .text-\[\#0E7A46\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#0E7A46\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#126B3B\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #34D399;
 }
-html.dark .text-\[\#1E40AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#1E40AF\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#1D4ED8\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #60A5FA;
 }
-html.dark .text-\[\#B91C1C\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#6D28D9\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  color: #C4B5FD;
+}
+html.dark .text-\[\#B91C1C\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#B42318\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#DC2626\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #F87171;
 }
 html.dark .hover\:text-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *):hover {
@@ -210,19 +265,48 @@ html.dark .border-\[\#DCE0E6\]:not(.keep-light-surface):not(.keep-light-surface 
   border-color: #242B37;
 }
 html.dark .border-\[\#ECEFF3\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#F0F2F5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F1F3F5\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #1E2531;
 }
 html.dark .border-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#C6CCD5\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#C6CCD5\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#D1D5DB\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #2E3747;
 }
 html.dark .border-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #D99B4E;
 }
 html.dark .border-\[\#E9D4BA\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#E9C99E\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#E9C99E\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#EBD2B0\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#E6B87A\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#E6C596\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F2D3A4\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F3D8A8\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F5D6B3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#D8B480\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#FDE68A\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #5C401E;
+}
+html.dark .border-\[\#B7DFC9\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#B7DFCA\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#B8E3CB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#BCE2CB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#D4DFD7\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#A7F3D0\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #1F4E38;
+}
+html.dark .border-\[\#BFDBFE\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #244068;
+}
+html.dark .border-\[\#DDD6FE\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #3B2D63;
+}
+html.dark .border-\[\#F8C2C2\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F5C2C7\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#F5C6C3\]:not(.keep-light-surface):not(.keep-light-surface *) {
+  border-color: #5F2329;
 }
 html.dark .border-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #E0A458;

@@ -824,15 +824,15 @@ export function ReportsHubView({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Category Navigation Bar (responsive pills -> flat horizontal tab strip) */}
-      <div className="rounded-xl border border-[#E3E6EC] bg-white p-3 sm:p-4">
+      <div className="rounded-xl border border-[#E3E6EC] bg-white p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="font-display text-lg font-extrabold tracking-tight text-[#111418] sm:text-xl">
+            <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
               Central de Relatórios
             </h1>
-            <p className="text-xs text-[#6E7785]">
+            <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
               Consultas dinâmicas no banco de dados com exportação oficial em PDF e Planilha Excel.
             </p>
           </div>
@@ -842,7 +842,7 @@ export function ReportsHubView({
                 type="button"
                 disabled={loading}
                 onClick={() => void loadCurrentReport()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 py-2 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#F0F2F5] disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#F5F6F8] disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                 <span>Atualizar</span>
@@ -851,7 +851,7 @@ export function ReportsHubView({
                 type="button"
                 disabled={loading}
                 onClick={() => handleExportCsv()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFD7] bg-[#F2F9F4] px-3 py-2 text-xs font-semibold text-[#126B3B] transition-colors hover:bg-[#E4F4E9] disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4DFD7] bg-[#F2F9F4] px-3 text-xs font-semibold text-[#126B3B] transition-colors hover:bg-[#E4F4E9] disabled:opacity-50 whitespace-nowrap"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 <span>Planilha CSV</span>
@@ -860,7 +860,7 @@ export function ReportsHubView({
                 type="button"
                 disabled={loading || exportingPdf}
                 onClick={() => void handleExportPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-50 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5 text-[#E5A95E]" />
                 <span>{exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}</span>
@@ -1751,7 +1751,7 @@ export function ReportsHubView({
                         #{it.numero_cadastro} · {it.nomeCliente}
                       </span>
                       {canViewFinance && (
-                        <span className="font-mono font-bold text-[#111418]">
+                        <span className="font-mono tabular-nums font-bold text-[#111418]">
                           {formatBRL(it.totalGasto)}
                         </span>
                       )}
@@ -1785,7 +1785,7 @@ export function ReportsHubView({
                   <tbody className="divide-y divide-[#ECEFF3]">
                     {clientesData.items.map((it) => (
                       <tr key={it.idClientes} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-2 font-mono text-[#6E7785]">#{it.numero_cadastro}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-[#6E7785]">#{it.numero_cadastro}</td>
                         <td className="px-3 py-2 font-semibold text-[#111418]">
                           {it.nomeCliente}
                           {it.isFornecedor && (
@@ -1794,7 +1794,7 @@ export function ReportsHubView({
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[#525B67]">{it.documento || '—'}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-[#525B67]">{it.documento || '—'}</td>
                         <td className="px-3 py-2 text-[#525B67]">{it.telefone || '—'}</td>
                         <td className="max-w-[260px] truncate px-3 py-2 text-[#525B67]">
                           {it.veiculoResumo || '—'}
@@ -1802,9 +1802,9 @@ export function ReportsHubView({
                         <td className="px-3 py-2 text-[#525B67]">
                           {it.dataCadastro ? formatDateBR(it.dataCadastro) : '—'}
                         </td>
-                        <td className="px-3 py-2 text-center font-mono">{it.osCount}</td>
+                        <td className="px-3 py-2 text-center font-mono tabular-nums">{it.osCount}</td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                             {formatBRL(it.totalGasto)}
                           </td>
                         )}
@@ -1838,7 +1838,7 @@ export function ReportsHubView({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#111418]">{it.descricao}</span>
                       <span
-                        className={`font-mono font-bold ${
+                        className={`font-mono tabular-nums font-bold ${
                           it.estoqueBaixo ? 'text-[#B42318]' : 'text-[#126B3B]'
                         }`}
                       >
@@ -1873,33 +1873,33 @@ export function ReportsHubView({
                   <tbody className="divide-y divide-[#ECEFF3]">
                     {produtosData.items.map((it) => (
                       <tr key={it.idProdutos} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-2 font-mono text-[#6E7785]">
+                        <td className="px-3 py-2 font-mono tabular-nums text-[#6E7785]">
                           {it.codDeBarra || `#${it.idProdutos}`}
                         </td>
                         <td className="px-3 py-2 font-semibold text-[#111418]">{it.descricao}</td>
                         <td className="px-3 py-2 text-center text-[#525B67]">{it.unidade}</td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono text-[#525B67]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#525B67]">
                             {formatBRL(it.precoCompra)}
                           </td>
                         )}
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#111418]">
                             {formatBRL(it.precoVenda)}
                           </td>
                         )}
                         <td
-                          className={`px-3 py-2 text-right font-mono font-bold ${
+                          className={`px-3 py-2 text-right font-mono tabular-nums font-bold ${
                             it.estoqueBaixo ? 'text-[#B42318]' : 'text-[#126B3B]'
                           }`}
                         >
                           {it.estoque}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-[#6E7785]">
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-[#6E7785]">
                           {it.estoqueMinimo}
                         </td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                             {formatBRL(it.valorEstoqueVenda)}
                           </td>
                         )}
@@ -1935,7 +1935,7 @@ export function ReportsHubView({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#111418]">{it.nome}</span>
                       {canViewFinance && (
-                        <span className="font-mono font-bold text-[#111418]">
+                        <span className="font-mono tabular-nums font-bold text-[#111418]">
                           {formatBRL(it.preco)}
                         </span>
                       )}
@@ -1963,24 +1963,24 @@ export function ReportsHubView({
                   <tbody className="divide-y divide-[#ECEFF3]">
                     {servicosData.items.map((it) => (
                       <tr key={it.idServicos} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-2 font-mono text-[#6E7785]">#{it.idServicos}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-[#6E7785]">#{it.idServicos}</td>
                         <td className="px-3 py-2 font-semibold text-[#111418]">{it.nome}</td>
                         <td className="px-3 py-2 text-center text-[#525B67]">
                           {it.manutencaoObrigatoria ? `Sim (${it.intervalosMeses || '—'}m)` : '—'}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono">{it.qtdRealizada}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">{it.qtdRealizada}</td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#111418]">
                             {formatBRL(it.preco)}
                           </td>
                         )}
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono text-[#525B67]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#525B67]">
                             {formatBRL(it.custoInsumos)}
                           </td>
                         )}
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                             {formatBRL(it.faturamentoOs)}
                           </td>
                         )}
@@ -2016,7 +2016,7 @@ export function ReportsHubView({
                         OS #{it.numero_os} · {it.nomeCliente}
                       </span>
                       {canViewFinance && (
-                        <span className="font-mono font-bold text-[#111418]">
+                        <span className="font-mono tabular-nums font-bold text-[#111418]">
                           {formatBRL(it.valorTotal)}
                         </span>
                       )}
@@ -2050,7 +2050,7 @@ export function ReportsHubView({
                   <tbody className="divide-y divide-[#ECEFF3]">
                     {osData.items.map((it) => (
                       <tr key={it.idOs} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-2 font-mono font-bold text-[#111418]">
+                        <td className="px-3 py-2 font-mono tabular-nums font-bold text-[#111418]">
                           #{it.numero_os}
                         </td>
                         <td className="px-3 py-2 text-[#525B67]">
@@ -2070,7 +2070,7 @@ export function ReportsHubView({
                           {it.faturado ? 'Sim' : 'Não'}
                         </td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                             {formatBRL(it.valorTotal)}
                           </td>
                         )}
@@ -2109,7 +2109,7 @@ export function ReportsHubView({
                         ORC #{it.numero_orcamento} · {it.cliente_nome}
                       </span>
                       {canViewFinance && (
-                        <span className="font-mono font-bold text-[#111418]">
+                        <span className="font-mono tabular-nums font-bold text-[#111418]">
                           {formatBRL(it.valor_pix)}
                         </span>
                       )}
@@ -2144,7 +2144,7 @@ export function ReportsHubView({
                   <tbody className="divide-y divide-[#ECEFF3]">
                     {orcamentosData.items.map((it) => (
                       <tr key={it.idOrcamento} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-2 font-mono font-bold text-[#111418]">
+                        <td className="px-3 py-2 font-mono tabular-nums font-bold text-[#111418]">
                           #{it.numero_orcamento}
                         </td>
                         <td className="px-3 py-2 text-[#525B67]">
@@ -2157,16 +2157,16 @@ export function ReportsHubView({
                         <td className="px-3 py-2 text-center font-semibold uppercase">
                           {it.status}
                         </td>
-                        <td className="px-3 py-2 text-center font-mono text-[#525B67]">
+                        <td className="px-3 py-2 text-center font-mono tabular-nums text-[#525B67]">
                           {it.numero_os ? `#${it.numero_os}` : '—'}
                         </td>
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#126B3B]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#126B3B]">
                             {formatBRL(it.valor_pix)}
                           </td>
                         )}
                         {canViewFinance && (
-                          <td className="px-3 py-2 text-right font-mono text-[#111418]">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#111418]">
                             {formatBRL(it.valor_cartao)}
                           </td>
                         )}
@@ -2202,7 +2202,7 @@ export function ReportsHubView({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#111418]">{it.descricao}</span>
                       <span
-                        className={`font-mono font-bold ${
+                        className={`font-mono tabular-nums font-bold ${
                           it.tipo === 'despesa' ? 'text-[#B42318]' : 'text-[#126B3B]'
                         }`}
                       >
@@ -2256,7 +2256,7 @@ export function ReportsHubView({
                           {it.baixado ? 'Pago' : 'Pendente'}
                         </td>
                         <td
-                          className={`px-3 py-2 text-right font-mono font-semibold ${
+                          className={`px-3 py-2 text-right font-mono tabular-nums font-semibold ${
                             it.tipo === 'despesa' ? 'text-[#B42318]' : 'text-[#126B3B]'
                           }`}
                         >
@@ -2303,19 +2303,19 @@ export function ReportsHubView({
                     <tbody className="divide-y divide-[#ECEFF3]">
                       {skuData.consolidated.map((it) => (
                         <tr key={`${it.produtos_id}-${it.descricao}`} className="hover:bg-[#FAFBFD]">
-                          <td className="px-3 py-2 font-mono text-[#6E7785]">
+                          <td className="px-3 py-2 font-mono tabular-nums text-[#6E7785]">
                             {it.codDeBarra || `#${it.produtos_id}`}
                           </td>
                           <td className="px-3 py-2 font-semibold text-[#111418]">
                             {it.descricao}
                           </td>
                           <td className="px-3 py-2 text-center text-[#525B67]">{it.unidade}</td>
-                          <td className="px-3 py-2 text-center font-mono">{it.osCount}</td>
-                          <td className="px-3 py-2 text-right font-mono font-bold">
+                          <td className="px-3 py-2 text-center font-mono tabular-nums">{it.osCount}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-bold">
                             {it.quantidadeTotal}
                           </td>
                           {canViewFinance && (
-                            <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                            <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                               {formatBRL(it.valorTotal)}
                             </td>
                           )}
@@ -2341,7 +2341,7 @@ export function ReportsHubView({
                     <tbody className="divide-y divide-[#ECEFF3]">
                       {skuData.items.map((it) => (
                         <tr key={it.idProdutos_os} className="hover:bg-[#FAFBFD]">
-                          <td className="px-3 py-2 font-mono font-bold text-[#111418]">
+                          <td className="px-3 py-2 font-mono tabular-nums font-bold text-[#111418]">
                             #{it.numero_os}
                           </td>
                           <td className="px-3 py-2 text-[#525B67]">
@@ -2349,16 +2349,16 @@ export function ReportsHubView({
                           </td>
                           <td className="px-3 py-2 text-[#111418]">{it.nomeCliente || '—'}</td>
                           <td className="px-3 py-2 font-medium text-[#111418]">{it.descricao}</td>
-                          <td className="px-3 py-2 text-right font-mono">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">
                             {it.quantidade} {it.unidade}
                           </td>
                           {canViewFinance && (
-                            <td className="px-3 py-2 text-right font-mono text-[#525B67]">
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-[#525B67]">
                               {formatBRL(it.preco)}
                             </td>
                           )}
                           {canViewFinance && (
-                            <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418]">
+                            <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111418]">
                               {formatBRL(it.subTotal)}
                             </td>
                           )}
@@ -2398,7 +2398,7 @@ function ReportSection({
             <p className="text-[10.5px] font-semibold tracking-wide text-[#6E7785] uppercase">
               {k.label}
             </p>
-            <p className="mt-1 truncate font-mono text-sm font-bold text-[#111418] sm:text-base">
+            <p className="mt-1 truncate font-mono tabular-nums text-sm font-bold text-[#111418] sm:text-base">
               {k.value}
             </p>
           </div>

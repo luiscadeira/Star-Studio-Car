@@ -325,6 +325,7 @@ export function StudioSettingsView({
       url_logo: (settings.studioUrlLogo || '').trim(),
       instagram: (settings.studioInstagram || '').trim(),
       facebook: (settings.studioFacebook || '').trim(),
+      youtube: (settings.studioYoutube || '').trim(),
       website: (settings.studioWebsite || '').trim(),
       google_business: (settings.studioGoogleBusiness || '').trim(),
       responsavel: (settings.attendantName || '').trim(),
@@ -352,6 +353,7 @@ export function StudioSettingsView({
       emitentePayload.email !== (dbEmitente.email || '').trim() ||
       emitentePayload.instagram !== (dbEmitente.instagram || '').trim() ||
       emitentePayload.facebook !== (dbEmitente.facebook || '').trim() ||
+      emitentePayload.youtube !== (dbEmitente.youtube || '').trim() ||
       emitentePayload.website !== (dbEmitente.website || '').trim() ||
       emitentePayload.google_business !== (dbEmitente.google_business || '').trim() ||
       emitentePayload.responsavel !== (dbEmitente.responsavel || '').trim() ||
@@ -665,13 +667,13 @@ export function StudioSettingsView({
         : 'Modo claro ativado';
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Configurações do estúdio
           </h1>
-          <p className="mt-1 text-sm text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Dados do emitente alinhados ao banco de dados (usados na impressão, PNG e WhatsApp),
             formas de pagamento, Pix e preferências do app.
           </p>
@@ -679,7 +681,7 @@ export function StudioSettingsView({
         <button
           type="button"
           onClick={toggleAllSections}
-          className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 py-1.5 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#F3F5F8] hover:text-[#111418]"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#F3F5F8] hover:text-[#111418] whitespace-nowrap"
         >
           {allOpen ? 'Recolher todos' : 'Abrir todos'}
         </button>
@@ -1300,17 +1302,47 @@ export function StudioSettingsView({
 
                 <div>
                   <label
+                    htmlFor="studio-youtube"
+                    className="mb-1.5 block text-xs font-medium text-[#525B67]"
+                  >
+                    YouTube
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="studio-youtube"
+                      type="url"
+                      value={settings.studioYoutube || ''}
+                      onChange={(e) => onChange({ studioYoutube: e.target.value })}
+                      placeholder="https://youtube.com/@starstudiocar"
+                      className="h-10 min-w-0 flex-1 rounded-lg border border-[#D4D9E2] bg-[#FAFBFD] px-3 font-mono text-xs text-[#111418] focus:border-[#9A5B13] focus:bg-white focus:outline-none"
+                    />
+                    {/^https?:\/\//i.test((settings.studioYoutube || '').trim()) && (
+                      <a
+                        href={(settings.studioYoutube || '').trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-10 whitespace-nowrap shrink-0 items-center gap-1 rounded-lg border border-[#D4D9E2] bg-white px-3 text-xs font-medium text-[#111418] hover:bg-[#F5F6F8]"
+                      >
+                        Abrir
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label
                     htmlFor="studio-google-business"
                     className="mb-1.5 block text-xs font-medium text-[#525B67]"
                   >
-                    Google Business
+                    Google Business / Avaliações
                   </label>
                   <input
                     id="studio-google-business"
                     type="text"
                     value={settings.studioGoogleBusiness || ''}
                     onChange={(e) => onChange({ studioGoogleBusiness: e.target.value })}
-                    placeholder="@starstudiocar"
+                    placeholder="https://maps.app.goo.gl/..."
                     className="h-10 w-full rounded-lg border border-[#D4D9E2] bg-[#FAFBFD] px-3 text-sm text-[#111418] focus:border-[#9A5B13] focus:bg-white focus:outline-none"
                   />
                 </div>

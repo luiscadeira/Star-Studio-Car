@@ -694,13 +694,10 @@ export function AdminClientAreaView({
       {/* Header + Portal Link Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6EC] bg-white p-5">
         <div>
-          <p className="text-[11px] font-semibold tracking-wider text-[#9A5B13] uppercase">
-            Administração · Portal Integrado
-          </p>
-          <h1 className="mt-0.5 text-lg font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Área do Cliente
           </h1>
-          <p className="mt-0.5 text-xs text-[#6E7785]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Gerencie cadastros, veículos, solicitações de agendamento, orçamentos e credenciais de acesso dos clientes.
           </p>
         </div>

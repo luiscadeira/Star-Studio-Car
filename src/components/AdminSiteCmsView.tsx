@@ -48,6 +48,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  Facebook,
   FilePlus2,
   FileText,
   Globe,
@@ -55,6 +56,7 @@ import {
   History,
   Image as ImageIcon,
   Inbox,
+  Instagram,
   LayoutGrid,
   ListTree,
   MessageSquareQuote,
@@ -76,6 +78,7 @@ import {
   UserPlus,
   Wrench,
   X,
+  Youtube,
 } from 'lucide-react';
 
 type CmsSubmenuId =
@@ -504,17 +507,17 @@ export function AdminSiteCmsView({
       {/* Top CMS Status Bar */}
       <div className="flex flex-col gap-3 rounded-xl border border-[#E3E6EC] bg-white px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-base font-extrabold tracking-tight text-[#111418] sm:text-lg">
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
               Gerenciador do Site
             </h1>
-            <span className="text-[11px] font-semibold text-[#6E7785] sm:text-xs">
+            <span className="text-xs font-medium text-[#6E7785]">
               {pub.sitePublicado ? 'Site Online' : 'Despublicado'}
               {pub.lastPublishedVersion ? ` · v${pub.lastPublishedVersion}` : ''}
               {pub.hasPendingChanges ? ' · Pendente' : ' · Sincronizado'}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Gerencie páginas, menus, serviços, galeria, contatos e solicitações públicas.
           </p>
         </div>
@@ -4057,36 +4060,189 @@ export function AdminSiteCmsView({
                     className="w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] p-2.5 text-sm"
                   />
                 </div>
+                {/* Redes Sociais e Presença Digital */}
+                <div className="sm:col-span-2 mt-2 pt-4 border-t border-[#ECEFF3]">
+                  <h3 className="font-display text-sm font-bold text-[#111418] flex items-center gap-2">
+                    <Globe className="h-4 w-4 text-[#9A5B13]" />
+                    <span>Nossas Redes Sociais & Links Oficiais</span>
+                  </h3>
+                  <p className="text-xs text-[#525B67] mt-0.5">
+                    Estes links aparecem no rodapé, na página de contato e nas ações diretas para os visitantes do site.
+                  </p>
+                </div>
+
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold">Instagram (@usuario ou link)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Instagram className="h-3.5 w-3.5 text-[#E1306C]" />
+                      <span>Instagram</span>
+                    </label>
+                    {contactDraft.instagram && (
+                      <a
+                        href={contactDraft.instagram.startsWith('http') ? contactDraft.instagram : `https://instagram.com/${contactDraft.instagram.replace(/^@/, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Testar link</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={contactDraft.instagram}
+                    placeholder="https://www.instagram.com/starstudiocar/"
                     onChange={(e) =>
                       setContactDraft((p) => (p ? { ...p, instagram: e.target.value } : p))
                     }
                     className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
                   />
                 </div>
+
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold">Link do Google Maps</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Facebook className="h-3.5 w-3.5 text-[#1877F2]" />
+                      <span>Facebook</span>
+                    </label>
+                    {contactDraft.facebook && (
+                      <a
+                        href={contactDraft.facebook.startsWith('http') ? contactDraft.facebook : `https://facebook.com/${contactDraft.facebook.replace(/^@/, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Testar link</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    value={contactDraft.maps_url}
+                    value={contactDraft.facebook}
+                    placeholder="https://www.facebook.com/starstudiocar/"
                     onChange={(e) =>
-                      setContactDraft((p) => (p ? { ...p, maps_url: e.target.value } : p))
+                      setContactDraft((p) => (p ? { ...p, facebook: e.target.value } : p))
                     }
                     className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
                   />
                 </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Youtube className="h-3.5 w-3.5 text-[#FF0000]" />
+                      <span>YouTube</span>
+                    </label>
+                    {contactDraft.youtube && (
+                      <a
+                        href={contactDraft.youtube.startsWith('http') ? contactDraft.youtube : `https://youtube.com/@${contactDraft.youtube.replace(/^@/, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Testar link</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={contactDraft.youtube || ''}
+                    placeholder="https://youtube.com/@starstudiocar"
+                    onChange={(e) =>
+                      setContactDraft((p) => (p ? { ...p, youtube: e.target.value } : p))
+                    }
+                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-[#6E7785]" />
+                      <span>Website</span>
+                    </label>
+                    {contactDraft.website && (
+                      <a
+                        href={contactDraft.website.startsWith('http') ? contactDraft.website : `https://${contactDraft.website}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Testar link</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={contactDraft.website || ''}
+                    placeholder="https://www.instagram.com/starstudiocar/"
+                    onChange={(e) =>
+                      setContactDraft((p) => (p ? { ...p, website: e.target.value } : p))
+                    }
+                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-semibold">Link do Google / Avaliações (Google Business)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Star className="h-3.5 w-3.5 text-[#D97706]" />
+                      <span>Nossas Avaliações no Google (Link Direto)</span>
+                    </label>
+                    {contactDraft.google_business && (
+                      <a
+                        href={contactDraft.google_business}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Abrir avaliações</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={contactDraft.google_business}
-                    placeholder="https://share.google/..."
+                    placeholder="https://maps.app.goo.gl/6HyhV8kGEzZPecz18?g_"
                     onChange={(e) =>
                       setContactDraft((p) => (p ? { ...p, google_business: e.target.value } : p))
+                    }
+                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                  <p className="text-[11px] text-[#6E7785]">
+                    Usado no botão "Avaliações Reais no Google" para que o cliente acesse diretamente as avaliações do seu estúdio.
+                  </p>
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-[#0E7A46]" />
+                      <span>Link de Localização no Google Maps</span>
+                    </label>
+                    {contactDraft.maps_url && (
+                      <a
+                        href={contactDraft.maps_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#9A5B13] hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>Abrir rota no Maps</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={contactDraft.maps_url}
+                    placeholder="https://maps.app.goo.gl/6HyhV8kGEzZPecz18?g_"
+                    onChange={(e) =>
+                      setContactDraft((p) => (p ? { ...p, maps_url: e.target.value } : p))
                     }
                     className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
                   />

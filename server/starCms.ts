@@ -287,6 +287,7 @@ export interface CmsContactInfo {
   cep: string;
   instagram: string;
   facebook: string;
+  youtube: string;
   website: string;
   google_business: string;
   maps_url: string;
@@ -1000,6 +1001,7 @@ export class StarCms {
       cep: emitente.cep || '',
       instagram: emitente.instagram || '',
       facebook: emitente.facebook || '',
+      youtube: emitente.youtube || '',
       website: emitente.website || '',
       google_business: emitente.google_business || '',
       maps_url: emitente.maps_url || '',
@@ -1529,6 +1531,7 @@ export class StarCms {
         cep: c.cep !== undefined ? c.cep : curEm.cep,
         instagram: c.instagram !== undefined ? c.instagram : curEm.instagram,
         facebook: c.facebook !== undefined ? c.facebook : curEm.facebook,
+        youtube: c.youtube !== undefined ? c.youtube : curEm.youtube,
         website: c.website !== undefined ? c.website : curEm.website,
         google_business: c.google_business !== undefined ? c.google_business : curEm.google_business,
         maps_url: c.maps_url !== undefined ? c.maps_url : curEm.maps_url,

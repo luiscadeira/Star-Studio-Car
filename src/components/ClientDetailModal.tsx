@@ -319,7 +319,7 @@ export function ClientDetailModal({
           <div className="flex min-w-0 items-start gap-3.5">
             {client && (
               <div className="flex h-12 min-w-[3rem] shrink-0 flex-col items-center justify-center rounded-lg border border-[#EBD2B0] bg-[#FBF4EB] px-2.5 text-center">
-                <span className="text-[9px] font-semibold tracking-wider text-[#9A5B13] uppercase">
+                <span className="text-[10.5px] font-semibold text-[#9A5B13]">
                   Nº cad.
                 </span>
                 <span className="font-mono text-base leading-none font-bold text-[#9A5B13] tabular-nums">

@@ -568,7 +568,7 @@ export function OrcamentosListTab({
                           )}
                           {orc.veiculo_cor && <span>· {orc.veiculo_cor}</span>}
                           {!orc.idCarros && (orc.veiculo_modelo || orc.veiculo_placa) && (
-                            <span className="rounded bg-[#FBF4EB] px-1 py-0.2 text-[9.5px] font-medium text-[#9A5B13]">
+                            <span className="rounded bg-[#FBF4EB] px-1.5 py-0.5 text-[10.5px] font-medium text-[#9A5B13]">
                               Novo veículo
                             </span>
                           )}

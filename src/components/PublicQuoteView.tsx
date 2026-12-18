@@ -5,12 +5,12 @@ import {
   CheckCircle2,
   CreditCard,
   FileDown,
+  Loader2,
   MapPin,
   MessageCircle,
   MessageSquare,
   QrCode,
   ShieldCheck,
-  Sparkles,
   Wrench,
   XCircle,
 } from 'lucide-react';
@@ -96,11 +96,11 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#FAFBFD] flex items-center justify-center p-4">
-        <div className="rounded-2xl border border-[#E3E6EC] bg-white px-6 py-8 text-center shadow-sm max-w-md w-full">
-          <Sparkles className="w-7 h-7 text-[#9A5B13] mx-auto mb-3 animate-pulse" />
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F6F8] p-4">
+        <div className="w-full max-w-md rounded-xl border border-[#E3E6EC] bg-white px-6 py-8 text-center">
+          <Loader2 className="mx-auto mb-3 h-6 w-6 animate-spin text-[#9A5B13]" />
           <p className="text-sm font-semibold text-[#111418]">Carregando seu orçamento...</p>
-          <p className="text-xs text-[#6B7280] mt-1">Aguarde um instante.</p>
+          <p className="mt-1 text-xs text-[#6E7785]">Aguarde um instante.</p>
         </div>
       </div>
     );
@@ -108,11 +108,13 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
 
   if (error && !data) {
     return (
-      <div className="min-h-screen bg-[#FAFBFD] flex items-center justify-center p-4">
-        <div className="rounded-2xl border border-[#F5C6C3] bg-white px-6 py-8 text-center shadow-sm max-w-md w-full">
-          <XCircle className="w-8 h-8 text-[#B42318] mx-auto mb-3" />
-          <h1 className="text-base font-bold text-[#111418]">Orçamento indisponível</h1>
-          <p className="text-sm text-[#6B7280] mt-1">{error}</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F6F8] p-4">
+        <div className="w-full max-w-md rounded-xl border border-[#F8C2C2] bg-white px-6 py-8 text-center">
+          <XCircle className="mx-auto mb-3 h-7 w-7 text-[#B91C1C]" />
+          <h1 className="font-display text-lg font-bold tracking-tight text-[#111418]">
+            Orçamento indisponível
+          </h1>
+          <p className="mt-1 text-sm text-[#525B67]">{error}</p>
         </div>
       </div>
     );
@@ -144,42 +146,44 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
     .join(', ');
 
   return (
-    <div className="min-h-screen bg-[#FAFBFD] text-[#111418] py-6 px-4">
-      <div className="max-w-2xl mx-auto space-y-4">
+    <div className="min-h-screen bg-[#F5F6F8] px-4 py-6 text-[#111418]">
+      <div className="mx-auto max-w-2xl space-y-5">
         {/* Studio Header */}
-        <header className="rounded-2xl bg-[#111418] text-white p-5 shadow-sm border border-[#1E242C]">
+        <header className="rounded-xl border border-[#1E242C] bg-[#111418] p-5 text-white">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-[11px] uppercase tracking-[0.16em] text-[#F5C26B] font-semibold">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#F5C26B]">
                 {e.nome_fantasia || 'STAR STUDIO CAR'}
               </p>
-              <h1 className="text-xl font-extrabold mt-0.5">Orçamento {orcCode}</h1>
+              <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight">
+                Orçamento <span className="tabular-nums">{orcCode}</span>
+              </h1>
               {addressLine && (
-                <p className="text-xs text-slate-300 mt-1 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 shrink-0 text-[#F5C26B]" />
-                  {addressLine}
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-white/75">
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#F5C26B]" />
+                  <span>{addressLine}</span>
                 </p>
               )}
             </div>
 
             <div className="flex flex-col items-end gap-2">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-bold ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
                   isApproved
                     ? 'bg-[#0E7A46] text-white'
                     : isRejected
-                      ? 'bg-[#B42318] text-white'
+                      ? 'bg-[#B91C1C] text-white'
                       : 'bg-[#9A5B13] text-white'
                 }`}
               >
                 {isApproved ? (
                   <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                     Aprovado {q.numero_os ? `· OS ${String(q.numero_os).padStart(2, '0')}` : ''}
                   </>
                 ) : isRejected ? (
                   <>
-                    <XCircle className="w-3.5 h-3.5" />
+                    <XCircle className="h-3.5 w-3.5" />
                     Recusado
                   </>
                 ) : (
@@ -190,30 +194,34 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
               <button
                 type="button"
                 onClick={() => void exportPublicQuotePdf(data)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-semibold text-white transition"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap"
               >
-                <FileDown className="w-3.5 h-3.5" />
-                Baixar PDF
+                <FileDown className="h-3.5 w-3.5" />
+                <span>Baixar PDF</span>
               </button>
             </div>
           </div>
         </header>
 
         {feedback && (
-          <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF3] p-4 text-sm text-[#0E7A46] font-semibold flex items-start gap-2.5">
-            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#B7DFC9] bg-[#E7F3EC] p-4 text-sm font-semibold text-[#0E7A46]">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
             <div>{feedback}</div>
           </div>
         )}
 
         {!feedback && q.status === 'pendente' && q.cliente_ajuste_em && (
-          <div className="rounded-xl border border-[#F3D8A8] bg-[#FFFBEB] p-4 text-xs text-[#7E490D] flex items-start gap-2.5">
-            <MessageSquare className="w-4 h-4 shrink-0 mt-0.5 text-[#9A5B13]" />
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#E9D4BA] bg-[#FBF4EB] p-4 text-xs text-[#7E490D]">
+            <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-[#9A5B13]" />
             <div>
               <p className="font-semibold">
                 Solicitação de alteração registrada em{' '}
-                {formatDateBR(q.cliente_ajuste_em.slice(0, 10))}
-                {q.cliente_ajuste_em.length >= 16 ? ` às ${q.cliente_ajuste_em.slice(11, 16)}` : ''}
+                <span className="tabular-nums">{formatDateBR(q.cliente_ajuste_em.slice(0, 10))}</span>
+                {q.cliente_ajuste_em.length >= 16 ? (
+                  <>
+                    {' '}às <span className="tabular-nums">{q.cliente_ajuste_em.slice(11, 16)}</span>
+                  </>
+                ) : null}
               </p>
               {q.cliente_comentario && (
                 <p className="mt-1 text-[#111418]">“{q.cliente_comentario}”</p>
@@ -226,40 +234,36 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
         )}
 
         {error && (
-          <div className="rounded-xl border border-[#F5C6C3] bg-[#FEF2F2] p-3 text-xs text-[#B42318] font-medium">
+          <div className="rounded-xl border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-xs font-medium text-[#B42318]">
             {error}
           </div>
         )}
 
         {/* Client & Vehicle Info */}
-        <section className="rounded-2xl border border-[#E3E6EC] bg-white p-5 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F3F5] pb-3">
+        <section className="space-y-4 rounded-xl border border-[#E3E6EC] bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ECEFF3] pb-3">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6B7280]">
-                Cliente
-              </p>
+              <p className="text-xs font-medium text-[#6E7785]">Cliente</p>
               <p className="text-base font-bold text-[#111418]">{q.cliente_nome}</p>
             </div>
-            <div className="text-right">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6B7280]">
-                Emissão / Validade
-              </p>
-              <p className="text-xs font-semibold text-[#111418]">
+            <div className="text-left sm:text-right">
+              <p className="text-xs font-medium text-[#6E7785]">Emissão / Validade</p>
+              <p className="text-xs font-semibold tabular-nums text-[#111418]">
                 {formatDateBR(q.data_emissao)}
                 {q.data_validade ? ` · Válido até ${formatDateBR(q.data_validade)}` : ''}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl bg-[#F8FAFC] border border-[#E3E6EC] px-3.5 py-3">
-            <div className="w-9 h-9 rounded-lg bg-[#111418] text-white flex items-center justify-center shrink-0">
-              <Car className="w-4 h-4" />
+          <div className="flex items-center gap-3 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3.5 py-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#111418] text-white">
+              <Car className="h-4 w-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold text-[#111418] truncate">
+              <p className="truncate text-sm font-bold text-[#111418]">
                 {[q.veiculo_montadora, q.veiculo_modelo].filter(Boolean).join(' ') || 'Veículo a informar'}
               </p>
-              <p className="text-xs text-[#6B7280]">
+              <p className="text-xs text-[#6E7785]">
                 {[
                   q.veiculo_placa ? `Placa ${q.veiculo_placa}` : '',
                   q.veiculo_cor,
@@ -273,28 +277,28 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
 
           {/* Services List */}
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B7280] mb-2">
-              Serviços incluídos ({q.servicos.length})
+            <p className="mb-2 text-xs font-semibold text-[#525B67]">
+              Serviços incluídos (<span className="tabular-nums">{q.servicos.length}</span>)
             </p>
-            <div className="divide-y divide-[#F1F3F5] border border-[#E3E6EC] rounded-xl overflow-hidden">
+            <div className="divide-y divide-[#ECEFF3] overflow-hidden rounded-lg border border-[#E3E6EC]">
               {q.servicos.map((s, idx) => (
                 <div
                   key={`${s.nome}-${idx}`}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white text-sm"
+                  className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 text-sm"
                 >
                   <div className="min-w-0">
-                    <p className="font-semibold text-[#111418] truncate">
+                    <p className="truncate font-semibold text-[#111418]">
                       {s.quantidade > 1 ? `${s.quantidade}x ` : ''}
                       {s.nome}
                     </p>
-                    <p className="text-[11px] text-[#6B7280]">{s.category}</p>
+                    <p className="text-xs text-[#6E7785]">{s.category}</p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="font-bold text-[#0E7A46]">
+                  <div className="shrink-0 text-right">
+                    <p className="font-mono text-sm font-bold tabular-nums text-[#0E7A46]">
                       {formatBRL(s.precoPix * Math.max(1, s.quantidade))}
                     </p>
                     {s.precoCartao !== s.precoPix && (
-                      <p className="text-[11px] text-[#6B7280]">
+                      <p className="text-[11px] tabular-nums text-[#6E7785]">
                         Cartão: {formatBRL(s.precoCartao * Math.max(1, s.quantidade))}
                       </p>
                     )}
@@ -305,27 +309,31 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
           </div>
 
           {/* Payment Summary */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF3] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#0E7A46]">
-                <QrCode className="w-4 h-4" />
-                NO PIX À VISTA
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-[#B7DFC9] bg-[#E7F3EC] p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0E7A46]">
+                <QrCode className="h-4 w-4" />
+                <span>No Pix à vista</span>
               </div>
-              <p className="text-2xl font-black text-[#0E7A46] mt-1">{formatBRL(q.valor_pix)}</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0E7A46]">
+                {formatBRL(q.valor_pix)}
+              </p>
               {q.valor_cartao > q.valor_pix && (
-                <p className="text-xs text-[#0E7A46] mt-0.5">
+                <p className="mt-0.5 text-xs tabular-nums text-[#0E7A46]">
                   Economia de {formatBRL(q.valor_cartao - q.valor_pix)}
                 </p>
               )}
             </div>
 
-            <div className="rounded-xl border border-[#E3E6EC] bg-[#F8FAFC] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#4B5563]">
-                <CreditCard className="w-4 h-4" />
-                NO CARTÃO
+            <div className="rounded-xl border border-[#E3E6EC] bg-[#FAFBFD] p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#525B67]">
+                <CreditCard className="h-4 w-4" />
+                <span>No cartão</span>
               </div>
-              <p className="text-2xl font-black text-[#111418] mt-1">{formatBRL(q.valor_cartao)}</p>
-              <p className="text-xs text-[#6B7280] mt-0.5">
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#111418]">
+                {formatBRL(q.valor_cartao)}
+              </p>
+              <p className="mt-0.5 text-xs tabular-nums text-[#6E7785]">
                 Até {installments}x de {formatBRL(installmentValue)}
               </p>
             </div>
@@ -333,10 +341,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
 
           {/* Inspection */}
           {(q.vistoria_notas || q.vistoria_tags.length > 0) && (
-            <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 text-xs text-[#78350F]">
-              <p className="font-bold uppercase tracking-wider text-[11px] mb-1 flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Vistoria registrada
+            <div className="rounded-lg border border-[#E9D4BA] bg-[#FBF4EB] p-3.5 text-xs text-[#7E490D]">
+              <p className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Vistoria registrada</span>
               </p>
               <p>{q.vistoria_notas || q.vistoria_tags.join(', ')}</p>
             </div>
@@ -345,44 +353,44 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
 
         {/* Client Approval Action Area */}
         {q.status === 'pendente' ? (
-          <section className="rounded-2xl border border-[#E3E6EC] bg-white p-5 shadow-xs space-y-4">
+          <section className="space-y-4 rounded-xl border border-[#E3E6EC] bg-white p-5">
             <div>
-              <h2 className="text-sm font-bold text-[#111418] flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-[#9A5B13]" />
-                Escolha data/horário desejado e aprove seu orçamento
+              <h2 className="flex items-center gap-2 font-display text-sm font-bold text-[#111418]">
+                <CalendarClock className="h-4 w-4 text-[#9A5B13]" />
+                <span>Escolha data/horário desejado e aprove seu orçamento</span>
               </h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">
+              <p className="mt-0.5 text-xs text-[#6E7785]">
                 Ao clicar em Aprovar Orçamento, sua Ordem de Serviço já é aberta automaticamente na nossa oficina.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block">
-                <span className="block text-[11px] font-semibold text-[#4B5563] mb-1">
+                <span className="mb-1 block text-xs font-medium text-[#525B67]">
                   Data desejada para o serviço (opcional)
                 </span>
                 <input
                   type="date"
                   value={prefDate}
                   onChange={(ev) => setPrefDate(ev.target.value)}
-                  className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#111418]"
+                  className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
                 />
               </label>
               <label className="block">
-                <span className="block text-[11px] font-semibold text-[#4B5563] mb-1">
+                <span className="mb-1 block text-xs font-medium text-[#525B67]">
                   Horário preferido (opcional)
                 </span>
                 <input
                   type="time"
                   value={prefTime}
                   onChange={(ev) => setPrefTime(ev.target.value)}
-                  className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#111418]"
+                  className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
                 />
               </label>
             </div>
 
             <label className="block">
-              <span className="block text-[11px] font-semibold text-[#4B5563] mb-1">
+              <span className="mb-1 block text-xs font-medium text-[#525B67]">
                 Observação ou pedido de ajuste (opcional)
               </span>
               <textarea
@@ -390,51 +398,51 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
                 value={comment}
                 onChange={(ev) => setComment(ev.target.value)}
                 placeholder="Ex.: Posso deixar o carro às 08h30? Ou gostaria de incluir lavagem de motor..."
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#111418]"
+                className="w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 py-2 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
               />
             </label>
 
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
               <button
                 type="button"
                 disabled={submitting !== null}
                 onClick={() => void handleAction('aprovar')}
-                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0E7A46] hover:bg-[#0B6338] disabled:opacity-60 px-4 py-3 text-sm font-bold text-white transition"
+                className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#0E7A46] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0B6338] disabled:opacity-60 whitespace-nowrap"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                {submitting === 'aprovar' ? 'Confirmando...' : 'Aprovar Orçamento'}
+                <CheckCircle2 className="h-4 w-4" />
+                <span>{submitting === 'aprovar' ? 'Confirmando...' : 'Aprovar Orçamento'}</span>
               </button>
 
               <button
                 type="button"
                 disabled={submitting !== null}
                 onClick={() => void handleAction('ajuste')}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#D97706] text-[#9A5B13] bg-[#FFFBEB] hover:bg-[#FEF3C7] disabled:opacity-60 px-4 py-3 text-sm font-bold transition"
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#E9D4BA] bg-[#FBF4EB] px-4 text-sm font-semibold text-[#9A5B13] transition-colors hover:bg-[#F6E8D5] disabled:opacity-60 whitespace-nowrap"
               >
-                <Wrench className="w-4 h-4" />
-                {submitting === 'ajuste' ? 'Enviando...' : 'Solicitar Ajuste'}
+                <Wrench className="h-4 w-4" />
+                <span>{submitting === 'ajuste' ? 'Enviando...' : 'Solicitar Ajuste'}</span>
               </button>
             </div>
 
-            <div className="pt-1 border-t border-[#F1F3F5] flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 border-t border-[#ECEFF3] pt-3">
               {!confirmReject ? (
                 <button
                   type="button"
                   onClick={() => setConfirmReject(true)}
-                  className="text-xs font-semibold text-[#6B7280] hover:text-[#B42318]"
+                  className="text-xs font-medium text-[#6E7785] transition-colors hover:text-[#B91C1C]"
                 >
                   Não tenho interesse no momento
                 </button>
               ) : (
-                <div className="flex items-center gap-2 w-full justify-between">
-                  <span className="text-xs text-[#B42318] font-semibold">
+                <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#B91C1C]">
                     Confirmar recusa deste orçamento?
                   </span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setConfirmReject(false)}
-                      className="text-xs px-2.5 py-1 rounded-lg border border-[#D1D5DB] text-[#4B5563]"
+                      className="inline-flex h-8 items-center rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-medium text-[#525B67] hover:bg-[#F5F6F8]"
                     >
                       Cancelar
                     </button>
@@ -442,7 +450,7 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
                       type="button"
                       disabled={submitting !== null}
                       onClick={() => void handleAction('recusar')}
-                      className="text-xs px-3 py-1 rounded-lg bg-[#B42318] text-white font-bold"
+                      className="inline-flex h-8 items-center rounded-lg bg-[#B91C1C] px-3 text-xs font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60"
                     >
                       Confirmar recusa
                     </button>
@@ -452,35 +460,35 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
             </div>
           </section>
         ) : (
-          <section className="rounded-2xl border border-[#E3E6EC] bg-white p-5 shadow-xs space-y-2">
+          <section className="space-y-2 rounded-xl border border-[#E3E6EC] bg-white p-5">
             <p className="text-sm font-bold text-[#111418]">
               {isApproved
                 ? `Orçamento aprovado${q.numero_os ? ` · Ordem de Serviço OS ${String(q.numero_os).padStart(2, '0')}` : ''}`
                 : 'Orçamento recusado'}
             </p>
             {q.data_prevista && (
-              <p className="text-xs text-[#4B5563]">
+              <p className="text-xs tabular-nums text-[#525B67]">
                 Agendamento previsto: {formatDateBR(q.data_prevista)}
                 {q.hora_prevista ? ` às ${formatTimeBR(q.hora_prevista)}` : ''}
               </p>
             )}
             {q.cliente_comentario && (
-              <p className="text-xs text-[#6B7280]">Observação registrada: {q.cliente_comentario}</p>
+              <p className="text-xs text-[#6E7785]">Observação registrada: {q.cliente_comentario}</p>
             )}
           </section>
         )}
 
         {/* Quick WhatsApp / Maps footer */}
-        <footer className="flex flex-wrap items-center justify-center gap-3 pb-4">
+        <footer className="flex flex-wrap items-center justify-center gap-2.5 pb-4">
           {whatsappHref && (
             <a
               href={whatsappHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-[#111418] hover:bg-[#1F242B] text-white px-4 py-2.5 text-xs font-bold transition"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#232932] whitespace-nowrap"
             >
-              <MessageCircle className="w-4 h-4 text-[#25D366]" />
-              Falar no WhatsApp ({e.responsavel || 'Atendimento'})
+              <MessageCircle className="h-4 w-4 text-[#25D366]" />
+              <span>Falar no WhatsApp ({e.responsavel || 'Atendimento'})</span>
             </a>
           )}
           {e.maps_url && /^https?:\/\//i.test(e.maps_url) && (
@@ -488,10 +496,10 @@ export const PublicQuoteView: React.FC<PublicQuoteViewProps> = ({ token }) => {
               href={e.maps_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E3E6EC] bg-white hover:bg-[#F8FAFC] text-[#111418] px-4 py-2.5 text-xs font-bold transition"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#FAFBFD] whitespace-nowrap"
             >
-              <MapPin className="w-4 h-4 text-[#B42318]" />
-              Como chegar (Maps)
+              <MapPin className="h-4 w-4 text-[#B91C1C]" />
+              <span>Como chegar (Maps)</span>
             </a>
           )}
         </footer>

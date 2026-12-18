@@ -264,14 +264,14 @@ export function ClientsView({
   const hasMore = visibleCount < clients.length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Clientes e histórico de OS
           </h1>
-          <p className="mt-1 text-sm text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Numeração sequencial permanente por data de cadastro (base{' '}
             <span className="font-mono text-xs text-[#111418]">star_08.12.2026.sql</span>), com{' '}
             <span className="font-mono text-xs">idClientes</span> e{' '}

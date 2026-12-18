@@ -69,6 +69,19 @@ function todayISO(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+function addMonthsISO(baseIso: string, months: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIso.trim());
+  const ref = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date();
+  const day = ref.getDate();
+  const target = new Date(ref.getFullYear(), ref.getMonth() + months, 1);
+  const maxDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, maxDay));
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${target.getFullYear()}-${p(target.getMonth() + 1)}-${p(target.getDate())}`;
+}
+
 function getStatusBadge(status: string): string {
   const s = status.trim().toLowerCase();
   if (s === 'faturado' || s === 'finalizado') {
@@ -457,10 +470,10 @@ export function ServiceOrdersView({
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Ordens de Serviço
           </h1>
-          <p className="text-xs text-[#6E7785]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Numeração cronológica sequencial (<span className="font-mono">OS 01</span> →{' '}
             <span className="font-mono">OS {String(Math.max(1, metrics.nextNumeroOs - 1)).padStart(2, '0')}</span>)
             com <span className="font-mono">idOs</span> original preservado
@@ -1282,6 +1295,35 @@ export function ServiceOrdersView({
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block font-semibold text-[#111418]">
+                    Total de próximos meses
+                  </label>
+                  <select
+                    value={quantidadeMeses}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuantidadeMeses(val);
+                      const months = Number(val);
+                      if (val && Number.isInteger(months) && months >= 1 && months <= 12) {
+                        setProximaManut(addMonthsISO(todayISO(), months));
+                      } else {
+                        setProximaManut('');
+                      }
+                    }}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  >
+                    <option value="">Sem retorno programado</option>
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const m = idx + 1;
+                      return (
+                        <option key={m} value={String(m)}>
+                          {m === 1 ? '1 mês' : `${m} meses`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#111418]">
                     Próx. manutenção
                   </label>
                   <input
@@ -1290,20 +1332,11 @@ export function ServiceOrdersView({
                     onChange={(e) => setProximaManut(e.target.value)}
                     className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
                   />
-                </div>
-                <div>
-                  <label className="mb-1 block font-semibold text-[#111418]">
-                    Intervalo (meses)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={quantidadeMeses}
-                    onChange={(e) => setQuantidadeMeses(e.target.value)}
-                    placeholder="Ex.: 6"
-                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
-                  />
+                  {quantidadeMeses && proximaManut && (
+                    <p className="mt-1 text-[11px] text-[#6E7785]">
+                      Calculado a partir de hoje ({formatDateBR(todayISO())})
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-[#111418]">Banco de couro</label>

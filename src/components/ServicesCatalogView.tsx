@@ -278,14 +278,14 @@ export function ServicesCatalogView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header & Workspace Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Serviços, Receitas & Preços
           </h1>
-          <p className="mt-1 text-sm text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Configure insumos baixados automaticamente do estoque nas OS, prazos de manutenção e a
             tabela rápida do orçamento.
           </p>

@@ -124,14 +124,14 @@ export function AgendaView({
   }, [appointments, search, statusFilter]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Page heading + view toggle */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Agenda e financeiro
           </h1>
-          <p className="mt-1 text-sm text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Acompanhe atendimentos em lista ou calendário, controle pagamentos e copie confirmações.
           </p>
         </div>

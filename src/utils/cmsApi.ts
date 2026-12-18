@@ -58,6 +58,7 @@ export interface CmsContactInfo {
   cep: string;
   instagram: string;
   facebook: string;
+  youtube: string;
   website: string;
   google_business: string;
   maps_url: string;

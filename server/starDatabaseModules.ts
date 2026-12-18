@@ -119,6 +119,7 @@ export interface DbEmitente {
   url_logo: string;
   instagram: string;
   facebook: string;
+  youtube: string;
   website: string;
   google_business: string;
   responsavel: string;
@@ -1202,6 +1203,499 @@ export class StarStudioModules {
     return { ok: true };
   }
 
+  /* ========================= CALENDÁRIO (MapOS Style: OS + Agendamentos) ========================= */
+  public getCalendarEvents(params: {
+    start?: string;
+    end?: string;
+    status?: string;
+    tipo?: string;
+  }) {
+    const db = this.getDb();
+    const isIsoDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const today = new Date();
+    const fallbackStart = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    const fallbackEnd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+    const start = params.start && isIsoDate(params.start.trim()) ? params.start.trim() : fallbackStart;
+    const end = params.end && isIsoDate(params.end.trim()) ? params.end.trim() : fallbackEnd;
+    const statusFilter = (params.status ?? '').trim().toLowerCase();
+    const tipoFilter = (params.tipo ?? 'todos').trim().toLowerCase();
+
+    const includeOs = tipoFilter === 'todos' || tipoFilter === '' || tipoFilter === 'os';
+    const includeAg = tipoFilter === 'todos' || tipoFilter === '' || tipoFilter === 'agendamento' || tipoFilter === 'agendamentos';
+    const includeRetorno = tipoFilter === 'todos' || tipoFilter === '' || tipoFilter === 'retorno' || tipoFilter === 'retornos';
+
+    type CalendarEventItem = {
+      id: string;
+      kind: 'os' | 'agendamento' | 'retorno';
+      sourceId: number;
+      numeroOs: number | null;
+      title: string;
+      start: string;
+      end: string;
+      timeStart: string;
+      timeEnd: string;
+      status: string;
+      clienteNome: string;
+      clienteTelefone: string;
+      veiculo: string;
+      placa: string;
+      servico: string;
+      observacoes: string;
+      valorTotal: number;
+      faturado: boolean;
+      origemData?: string;
+    };
+
+    const events: CalendarEventItem[] = [];
+
+    if (includeOs && statusFilter !== 'retorno') {
+      const osParams: Array<string | number> = [end, start];
+      let statusSql = '';
+      if (statusFilter && statusFilter !== 'todos') {
+        statusSql = 'AND LOWER(TRIM(COALESCE(o.status, \'\'))) = ?';
+        osParams.push(statusFilter);
+      }
+
+      const osRows = db
+        .prepare(
+          `
+          SELECT
+            o.idOs,
+            o.numero_os,
+            o.dataInicial,
+            o.dataFinal,
+            o.status,
+            o.faturado,
+            o.valorTotal,
+            o.descricaoProduto,
+            o.observacoes,
+            c.nomeCliente,
+            COALESCE(NULLIF(TRIM(c.celular), ''), NULLIF(TRIM(c.telefone), ''), '') AS telefone,
+            COALESCE(TRIM(car.carro), '') AS veiculo,
+            COALESCE(TRIM(car.placa), '') AS placa
+          FROM os o
+          LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+          LEFT JOIN carros car ON car.idCarros = o.idCarros
+          WHERE COALESCE(NULLIF(substr(TRIM(o.dataInicial), 1, 10), ''), substr(TRIM(o.dataFinal), 1, 10)) IS NOT NULL
+            AND COALESCE(NULLIF(substr(TRIM(o.dataInicial), 1, 10), ''), substr(TRIM(o.dataFinal), 1, 10)) <= ?
+            AND COALESCE(NULLIF(substr(TRIM(o.dataFinal), 1, 10), ''), substr(TRIM(o.dataInicial), 1, 10)) >= ?
+            ${statusSql}
+          ORDER BY COALESCE(NULLIF(substr(TRIM(o.dataInicial), 1, 10), ''), substr(TRIM(o.dataFinal), 1, 10)) ASC, o.idOs DESC
+          LIMIT 500
+        `
+        )
+        .all(...osParams) as Array<Record<string, unknown>>;
+
+      for (const r of osRows) {
+        const sRaw = String(r.dataInicial || r.dataFinal || '').trim();
+        const eRaw = String(r.dataFinal || r.dataInicial || '').trim();
+        const dStart = sRaw.slice(0, 10);
+        const dEnd = eRaw.slice(0, 10) >= dStart ? eRaw.slice(0, 10) : dStart;
+        if (!isIsoDate(dStart)) continue;
+
+        const numOs = Number(r.numero_os ?? r.idOs);
+        const osLabel = `OS ${String(numOs).padStart(2, '0')}`;
+        const clienteNome = String(r.nomeCliente || 'Cliente não informado').trim();
+        const veiculo = String(r.veiculo || '').trim();
+        const placa = String(r.placa || '').trim();
+
+        events.push({
+          id: `os-${Number(r.idOs)}`,
+          kind: 'os',
+          sourceId: Number(r.idOs),
+          numeroOs: numOs,
+          title: `${osLabel} · ${clienteNome}`,
+          start: dStart,
+          end: dEnd,
+          timeStart: '',
+          timeEnd: '',
+          status: String(r.status || 'Aberto').trim(),
+          clienteNome,
+          clienteTelefone: String(r.telefone || '').trim(),
+          veiculo,
+          placa,
+          servico: String(r.descricaoProduto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          observacoes: String(r.observacoes || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          valorTotal: Number(r.valorTotal ?? 0),
+          faturado: Boolean(Number(r.faturado ?? 0)),
+        });
+      }
+    }
+
+    if (includeAg && statusFilter !== 'retorno') {
+      const agParams: Array<string | number> = [end, start];
+      let statusSql = '';
+      if (statusFilter && statusFilter !== 'todos') {
+        statusSql = 'AND LOWER(TRIM(COALESCE(a.status, \'\'))) = ?';
+        agParams.push(statusFilter);
+      }
+
+      const agRows = db
+        .prepare(
+          `
+          SELECT
+            a.id,
+            a.data_hora_inicio,
+            a.data_hora_fim,
+            a.status,
+            a.observacoes,
+            c.nomeCliente,
+            COALESCE(NULLIF(TRIM(c.celular), ''), NULLIF(TRIM(c.telefone), ''), '') AS telefone,
+            COALESCE(TRIM(s.nome), '') AS servicoNome,
+            COALESCE(s.preco, 0) AS servicoPreco,
+            COALESCE(TRIM(car.carro), '') AS veiculo,
+            COALESCE(TRIM(car.placa), '') AS placa
+          FROM agendamentos a
+          LEFT JOIN clientes c ON c.idClientes = a.cliente_id
+          LEFT JOIN servicos s ON s.idServicos = a.servico_id
+          LEFT JOIN carros car ON car.idCarros = a.carro_id
+          WHERE substr(TRIM(COALESCE(a.data_hora_inicio, '')), 1, 10) <= ?
+            AND COALESCE(NULLIF(substr(TRIM(COALESCE(a.data_hora_fim, '')), 1, 10), ''), substr(TRIM(COALESCE(a.data_hora_inicio, '')), 1, 10)) >= ?
+            ${statusSql}
+          ORDER BY a.data_hora_inicio ASC
+          LIMIT 500
+        `
+        )
+        .all(...agParams) as Array<Record<string, unknown>>;
+
+      for (const r of agRows) {
+        const sRaw = String(r.data_hora_inicio || '').trim();
+        const eRaw = String(r.data_hora_fim || r.data_hora_inicio || '').trim();
+        const dStart = sRaw.slice(0, 10);
+        const dEnd = eRaw.slice(0, 10) >= dStart ? eRaw.slice(0, 10) : dStart;
+        if (!isIsoDate(dStart)) continue;
+
+        const timeStart = sRaw.length >= 16 ? sRaw.slice(11, 16) : '';
+        const timeEnd = eRaw.length >= 16 ? eRaw.slice(11, 16) : '';
+        const clienteNome = String(r.nomeCliente || 'Cliente').trim();
+        const servico = String(r.servicoNome || '').trim();
+
+        events.push({
+          id: `ag-${Number(r.id)}`,
+          kind: 'agendamento',
+          sourceId: Number(r.id),
+          numeroOs: null,
+          title: servico ? `${clienteNome} · ${servico}` : clienteNome,
+          start: dStart,
+          end: dEnd,
+          timeStart: timeStart === '00:00' ? '' : timeStart,
+          timeEnd: timeEnd === '00:00' ? '' : timeEnd,
+          status: String(r.status || 'pendente').trim(),
+          clienteNome,
+          clienteTelefone: String(r.telefone || '').trim(),
+          veiculo: String(r.veiculo || '').trim(),
+          placa: String(r.placa || '').trim(),
+          servico,
+          observacoes: String(r.observacoes || '').trim(),
+          valorTotal: Number(r.servicoPreco ?? 0),
+          faturado: false,
+        });
+      }
+    }
+
+    if (includeRetorno && (statusFilter === '' || statusFilter === 'todos' || statusFilter === 'retorno')) {
+      const retRows = db
+        .prepare(
+          `
+          SELECT
+            o.idOs,
+            o.numero_os,
+            o.dataInicial,
+            o.proxima_data_manutencao,
+            o.descricaoProduto,
+            o.observacoes,
+            o.valorTotal,
+            c.nomeCliente,
+            COALESCE(NULLIF(TRIM(c.celular), ''), NULLIF(TRIM(c.telefone), ''), '') AS telefone,
+            COALESCE(TRIM(car.carro), '') AS veiculo,
+            COALESCE(TRIM(car.placa), '') AS placa
+          FROM os o
+          LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+          LEFT JOIN carros car ON car.idCarros = o.idCarros
+          WHERE TRIM(COALESCE(o.proxima_data_manutencao, '')) <> ''
+            AND substr(TRIM(o.proxima_data_manutencao), 1, 10) BETWEEN ? AND ?
+            AND LOWER(TRIM(COALESCE(o.status, ''))) <> 'cancelado'
+          ORDER BY substr(TRIM(o.proxima_data_manutencao), 1, 10) ASC, o.idOs DESC
+          LIMIT 500
+        `
+        )
+        .all(start, end) as Array<Record<string, unknown>>;
+
+      for (const r of retRows) {
+        const retRaw = String(r.proxima_data_manutencao || '').trim().slice(0, 10);
+        if (!isIsoDate(retRaw)) continue;
+        const numOs = Number(r.numero_os ?? r.idOs);
+        const clienteNome = String(r.nomeCliente || 'Cliente não informado').trim();
+        const origemData = String(r.dataInicial || '').trim().slice(0, 10);
+
+        events.push({
+          id: `ret-${Number(r.idOs)}`,
+          kind: 'retorno',
+          sourceId: Number(r.idOs),
+          numeroOs: numOs,
+          title: `Retorno OS ${String(numOs).padStart(2, '0')} · ${clienteNome}`,
+          start: retRaw,
+          end: retRaw,
+          timeStart: '',
+          timeEnd: '',
+          status: 'retorno',
+          clienteNome,
+          clienteTelefone: String(r.telefone || '').trim(),
+          veiculo: String(r.veiculo || '').trim(),
+          placa: String(r.placa || '').trim(),
+          servico: String(r.descricaoProduto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          observacoes: String(r.observacoes || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          valorTotal: 0,
+          faturado: false,
+          origemData: isIsoDate(origemData) ? origemData : undefined,
+        });
+      }
+    }
+
+    events.sort((a, b) => {
+      if (a.start !== b.start) return a.start.localeCompare(b.start);
+      if (a.timeStart !== b.timeStart) return a.timeStart.localeCompare(b.timeStart);
+      return (b.numeroOs ?? 0) - (a.numeroOs ?? 0);
+    });
+
+    const distinctOsStatuses = (
+      db
+        .prepare("SELECT DISTINCT TRIM(status) AS st FROM os WHERE TRIM(COALESCE(status, '')) <> '' ORDER BY st ASC")
+        .all() as Array<{ st: string }>
+    ).map((x) => x.st);
+
+    return { events, start, end, osStatuses: distinctOsStatuses };
+  }
+
+  public rescheduleCalendarEvent(params: {
+    kind: 'os' | 'agendamento';
+    id: number;
+    newDate: string;
+  }) {
+    const db = this.getDb();
+    const { kind, id, newDate } = params;
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error('Identificador inválido para reagendamento.');
+    }
+    const cleanDate = String(newDate || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error('Data de destino inválida.');
+    }
+    const parseUtc = (iso: string): Date => {
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+      if (
+        dt.getUTCFullYear() !== y ||
+        dt.getUTCMonth() !== (m || 1) - 1 ||
+        dt.getUTCDate() !== d
+      ) {
+        throw new Error('Data de destino inválida.');
+      }
+      return dt;
+    };
+    const toIsoUtc = (dt: Date): string =>
+      `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+        dt.getUTCDate()
+      ).padStart(2, '0')}`;
+    const addDaysUtc = (iso: string, days: number): string => {
+      const dt = parseUtc(iso);
+      dt.setUTCDate(dt.getUTCDate() + days);
+      return toIsoUtc(dt);
+    };
+    const diffDaysUtc = (fromIso: string, toIso: string): number => {
+      const a = parseUtc(fromIso).getTime();
+      const b = parseUtc(toIso).getTime();
+      return Math.round((b - a) / 86400000);
+    };
+
+    const targetDt = parseUtc(cleanDate);
+    void targetDt;
+
+    if (kind === 'os') {
+      const row = db
+        .prepare('SELECT idOs, dataInicial, dataFinal FROM os WHERE idOs = ?')
+        .get(id) as { idOs: number; dataInicial: string | null; dataFinal: string | null } | undefined;
+      if (!row) throw new Error('Ordem de Serviço não encontrada.');
+
+      const rawStart = String(row.dataInicial || row.dataFinal || '').trim();
+      const rawEnd = String(row.dataFinal || row.dataInicial || '').trim();
+      const oldStartIso = rawStart.slice(0, 10);
+      const oldEndIso = rawEnd.slice(0, 10);
+      const startSuffix = rawStart.length > 10 ? rawStart.slice(10) : '';
+      const endSuffix = rawEnd.length > 10 ? rawEnd.slice(10) : '';
+
+      let durationDays = 0;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(oldStartIso) && /^\d{4}-\d{2}-\d{2}$/.test(oldEndIso)) {
+        const diff = diffDaysUtc(oldStartIso, oldEndIso);
+        durationDays = Math.max(0, Math.min(365, diff));
+      }
+
+      const newStartDate = cleanDate;
+      const newEndDate = addDaysUtc(cleanDate, durationDays);
+
+      db.prepare('UPDATE os SET dataInicial = ?, dataFinal = ? WHERE idOs = ?').run(
+        `${newStartDate}${startSuffix}`,
+        `${newEndDate}${endSuffix}`,
+        id
+      );
+
+      return { ok: true, kind, id, start: newStartDate, end: newEndDate };
+    }
+
+    if (kind === 'agendamento') {
+      const row = db
+        .prepare('SELECT id, data_hora_inicio, data_hora_fim FROM agendamentos WHERE id = ?')
+        .get(id) as
+        | { id: number; data_hora_inicio: string | null; data_hora_fim: string | null }
+        | undefined;
+      if (!row) throw new Error('Agendamento não encontrado.');
+
+      const rawStart = String(row.data_hora_inicio || '').trim();
+      const rawEnd = String(row.data_hora_fim || '').trim();
+      const oldStartIso = rawStart.slice(0, 10);
+      const startSuffix = rawStart.length > 10 ? rawStart.slice(10) : ' 09:00:00';
+      const newStartDate = cleanDate;
+      const newStartFull = `${newStartDate}${startSuffix}`;
+
+      let newEndDate = newStartDate;
+      let newEndFull: string | null = rawEnd ? null : null;
+      if (rawEnd) {
+        const oldEndIso = rawEnd.slice(0, 10);
+        const endSuffix = rawEnd.length > 10 ? rawEnd.slice(10) : '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(oldStartIso) && /^\d{4}-\d{2}-\d{2}$/.test(oldEndIso)) {
+          const delta = diffDaysUtc(oldStartIso, cleanDate);
+          newEndDate = addDaysUtc(oldEndIso, delta);
+          if (newEndDate < newStartDate) newEndDate = newStartDate;
+        }
+        newEndFull = `${newEndDate}${endSuffix}`;
+      }
+
+      db.prepare(
+        'UPDATE agendamentos SET data_hora_inicio = ?, data_hora_fim = ?, atualizado_em = ? WHERE id = ?'
+      ).run(newStartFull, newEndFull, nowDateTimeSQL(), id);
+
+      return { ok: true, kind, id, start: newStartDate, end: newEndDate };
+    }
+
+    throw new Error('Tipo de evento não suporta reagendamento.');
+  }
+
+  /* ========================= BUSCA GLOBAL (Ctrl+K) ========================= */
+  public globalQuickSearch(rawQuery: string) {
+    const db = this.getDb();
+    const q = String(rawQuery || '').trim();
+    if (q.length < 1) {
+      return { clientes: [], veiculos: [], os: [] };
+    }
+
+    const like = `%${q}%`;
+    const normalizedPlate = `%${q.replace(/[-\s]/g, '')}%`;
+    const numericMatch = q.replace(/^(os|#|n[ºo°]\s*)+/i, '').trim();
+    const numVal = /^\d+$/.test(numericMatch) ? Number(numericMatch) : null;
+
+    const clientes = db
+      .prepare(
+        `
+        SELECT
+          idClientes,
+          COALESCE(numero_cadastro, idClientes) AS numero_cadastro,
+          COALESCE(TRIM(nomeCliente), '') AS nomeCliente,
+          COALESCE(NULLIF(TRIM(celular), ''), NULLIF(TRIM(telefone), ''), '') AS telefone,
+          COALESCE(TRIM(documento), '') AS documento
+        FROM clientes
+        WHERE LOWER(COALESCE(nomeCliente, '')) LIKE LOWER(?)
+           OR COALESCE(celular, '') LIKE ?
+           OR COALESCE(telefone, '') LIKE ?
+           OR COALESCE(documento, '') LIKE ?
+           OR (? IS NOT NULL AND (COALESCE(numero_cadastro, idClientes) = ? OR idClientes = ?))
+        ORDER BY idClientes DESC
+        LIMIT 8
+      `
+      )
+      .all(like, like, like, like, numVal, numVal, numVal) as Array<{
+      idClientes: number;
+      numero_cadastro: number;
+      nomeCliente: string;
+      telefone: string;
+      documento: string;
+    }>;
+
+    const veiculos = db
+      .prepare(
+        `
+        SELECT
+          car.idCarros,
+          car.idClientes,
+          COALESCE(TRIM(c.nomeCliente), '') AS clienteNome,
+          COALESCE(TRIM(car.carro), '') AS carro,
+          COALESCE(TRIM(car.montadora), '') AS montadora,
+          COALESCE(TRIM(car.placa), '') AS placa,
+          COALESCE(TRIM(car.cor), '') AS cor
+        FROM carros car
+        LEFT JOIN clientes c ON c.idClientes = car.idClientes
+        WHERE LOWER(COALESCE(car.carro, '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(car.montadora, '')) LIKE LOWER(?)
+           OR LOWER(REPLACE(REPLACE(COALESCE(car.placa, ''), '-', ''), ' ', '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(c.nomeCliente, '')) LIKE LOWER(?)
+        ORDER BY car.idCarros DESC
+        LIMIT 8
+      `
+      )
+      .all(like, like, normalizedPlate, like) as Array<{
+      idCarros: number;
+      idClientes: number;
+      clienteNome: string;
+      carro: string;
+      montadora: string;
+      placa: string;
+      cor: string;
+    }>;
+
+    const osRows = db
+      .prepare(
+        `
+        SELECT
+          o.idOs,
+          COALESCE(o.numero_os, o.idOs) AS numero_os,
+          COALESCE(TRIM(o.status), 'Aberto') AS status,
+          substr(TRIM(COALESCE(o.dataInicial, '')), 1, 10) AS dataInicial,
+          COALESCE(o.valorTotal, 0) AS valorTotal,
+          COALESCE(o.faturado, 0) AS faturado,
+          COALESCE(TRIM(c.nomeCliente), '') AS clienteNome,
+          COALESCE(TRIM(car.carro), '') AS veiculo,
+          COALESCE(TRIM(car.placa), '') AS placa
+        FROM os o
+        LEFT JOIN clientes c ON c.idClientes = o.clientes_id
+        LEFT JOIN carros car ON car.idCarros = o.idCarros
+        WHERE LOWER(COALESCE(c.nomeCliente, '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(car.carro, '')) LIKE LOWER(?)
+           OR LOWER(REPLACE(REPLACE(COALESCE(car.placa, ''), '-', ''), ' ', '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(o.descricaoProduto, '')) LIKE LOWER(?)
+           OR (? IS NOT NULL AND (COALESCE(o.numero_os, o.idOs) = ? OR o.idOs = ?))
+        ORDER BY o.idOs DESC
+        LIMIT 8
+      `
+      )
+      .all(like, like, normalizedPlate, like, numVal, numVal, numVal) as Array<Record<string, unknown>>;
+
+    const os = osRows.map((r) => ({
+      idOs: Number(r.idOs),
+      numero_os: Number(r.numero_os),
+      status: String(r.status || 'Aberto'),
+      dataInicial: String(r.dataInicial || ''),
+      valorTotal: Number(r.valorTotal ?? 0),
+      faturado: Boolean(Number(r.faturado ?? 0)),
+      clienteNome: String(r.clienteNome || ''),
+      veiculo: String(r.veiculo || ''),
+      placa: String(r.placa || ''),
+    }));
+
+    return { clientes, veiculos, os };
+  }
+
+
   /* ========================= ORDENS DE SERVIÇO (os) ========================= */
   public listOs(params: {
     search?: string;
@@ -1997,6 +2491,7 @@ export class StarStudioModules {
       url_logo: String(row.url_logo ?? ''),
       instagram: String(row.instagram ?? ''),
       facebook: String(row.facebook ?? ''),
+      youtube: String(row.youtube ?? ''),
       website: String(row.website ?? ''),
       google_business: String(row.google_business ?? ''),
       responsavel: String(row.responsavel ?? ''),
@@ -2015,9 +2510,9 @@ export class StarStudioModules {
       `
       INSERT INTO emitente (
         id, nome, nome_fantasia, cnpj, ie, rua, numero, complemento, bairro, cidade, uf,
-        telefone, whatsapp, email, url_logo, cep, instagram, facebook, website, google_business,
+        telefone, whatsapp, email, url_logo, cep, instagram, facebook, youtube, website, google_business,
         responsavel, maps_url
-      ) VALUES (1, '', 'STAR STUDIO CAR', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Luis', 'https://maps.app.goo.gl/KPY28spUTp2C3Xp58')
+      ) VALUES (1, '', 'STAR STUDIO CAR', '', '', '', '', '', '', '', '', '', '', '', '', '', 'https://www.instagram.com/starstudiocar/', 'https://www.facebook.com/starstudiocar/', 'https://youtube.com/@starstudiocar', 'https://www.instagram.com/starstudiocar/', 'https://maps.app.goo.gl/6HyhV8kGEzZPecz18?g_', 'Luis', 'https://maps.app.goo.gl/6HyhV8kGEzZPecz18?g_')
       `
     ).run();
     const created = db
@@ -2066,6 +2561,7 @@ export class StarStudioModules {
     const whatsapp = cleanStr(input.whatsapp, 20);
     const instagram = cleanStr(input.instagram, 100);
     const facebook = cleanStr(input.facebook, 100);
+    const youtube = cleanStr(input.youtube, 200);
     const google_business = cleanStr(input.google_business, 255);
     const responsavel = cleanStr(input.responsavel, 120);
 
@@ -2088,6 +2584,7 @@ export class StarStudioModules {
         url_logo = ?,
         instagram = ?,
         facebook = ?,
+        youtube = ?,
         website = ?,
         google_business = ?,
         responsavel = ?,
@@ -2111,6 +2608,7 @@ export class StarStudioModules {
       url_logo,
       instagram,
       facebook,
+      youtube,
       website,
       google_business,
       responsavel,

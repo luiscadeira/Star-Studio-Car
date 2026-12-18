@@ -11,6 +11,7 @@ import {
   formatDateBR,
 } from '../utils/whatsapp';
 import { OsDetailModal } from './OsDetailModal';
+import { MaposCalendarPanel } from './MaposCalendarPanel';
 import {
   AlertCircle,
   AlertTriangle,
@@ -37,6 +38,8 @@ interface DashboardViewProps {
   onNavigate: (view: ActiveView) => void;
   onOpenDbOsInEditor: (os: DbOsDetail) => void;
   onCreateNewVoucher: () => void;
+  onCreateForDate?: (dateIso: string) => void;
+  onNotify?: (msg: string, isError?: boolean) => void;
   onCreateQuoteForFollowUp?: (prefill: {
     customerName: string;
     customerPhone: string;
@@ -114,6 +117,8 @@ export function DashboardView({
   onNavigate,
   onOpenDbOsInEditor,
   onCreateNewVoucher,
+  onCreateForDate,
+  onNotify,
   onCreateQuoteForFollowUp,
   onCountsLoaded,
 }: DashboardViewProps) {
@@ -319,14 +324,14 @@ export function DashboardView({
   const barW = Math.max(12, Math.min(34, slotW * 0.56));
 
   return (
-    <div className="min-w-0 space-y-4 sm:space-y-6">
+    <div className="min-w-0 space-y-5">
       {/* Executive Header */}
       <section className="flex flex-col gap-3.5 rounded-xl border border-[#E3E6EC] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-5">
         <div className="min-w-0">
-          <h1 className="truncate font-display text-lg font-bold tracking-tight text-[#111418] sm:text-xl">
+          <h1 className="truncate font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             {emitente?.nomeFantasia || emitente?.nome || 'STAR STUDIO CAR'}
           </h1>
-          <p className="mt-1 text-xs text-[#525B67]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             {[
               emitente?.cnpj ? `CNPJ ${emitente.cnpj}` : '',
               emitente?.cidade && emitente?.uf ? `${emitente.cidade}/${emitente.uf}` : '',
@@ -483,6 +488,23 @@ export function DashboardView({
         </section>
       )}
 
+      {/* MapOS-style Interactive Calendar Panel (OS + Agendamentos + Retornos) */}
+      <MaposCalendarPanel
+        canViewFinance={canViewFinance}
+        canCreate={canUseEditor}
+        canEdit={hasPerm('criarEditar')}
+        settings={settings}
+        onNotify={onNotify}
+        onOpenOsDetail={canViewOs ? (idOs) => void handleOpenOs(idOs) : undefined}
+        onNavigateOs={canViewOs ? () => onNavigate('os') : undefined}
+        onNavigateAgendamentos={hasPerm('agendamentos') ? () => onNavigate('agendamentos') : undefined}
+        onCreateForDate={
+          canUseEditor
+            ? (iso) => (onCreateForDate ? onCreateForDate(iso) : onCreateNewVoucher())
+            : undefined
+        }
+      />
+
       {/* Financial Charts Row: Monthly SVG Bar Chart + Payment Methods */}
       {canViewFinance && (
       <section className="grid min-w-0 gap-4 sm:gap-6 lg:grid-cols-12">
@@ -577,7 +599,7 @@ export function DashboardView({
                         x={cx}
                         y={padT + plotH - recH - 5}
                         textAnchor="middle"
-                        className="fill-[#6E7785] font-mono text-[8.5px]"
+                        className="fill-[#6E7785] font-mono text-[10px] tabular-nums"
                       >
                         {m.receitas >= 1000
                           ? `${(m.receitas / 1000).toFixed(1).replace('.0', '')}k`
@@ -587,7 +609,7 @@ export function DashboardView({
                         x={cx}
                         y={chartH - 12}
                         textAnchor="middle"
-                        className="fill-[#525B67] font-mono text-[9.5px]"
+                        className="fill-[#525B67] font-mono text-[10.5px]"
                       >
                         {formatMonthLabel(m.ym)}
                       </text>

@@ -24,6 +24,8 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  Facebook,
+  Globe,
   Home,
   Instagram,
   Lock,
@@ -39,6 +41,7 @@ import {
   UserCheck,
   Wrench,
   X,
+  Youtube,
 } from 'lucide-react';
 
 interface SitePublicViewProps {
@@ -93,6 +96,20 @@ function getGoogleReviewsUrl(googleBusiness: string, mapsUrl: string): string {
   const mp = (mapsUrl || '').trim();
   if (/^https?:\/\//i.test(mp)) return mp;
   return '';
+}
+
+function resolveSocialUrl(
+  raw: string,
+  type: 'instagram' | 'facebook' | 'youtube' | 'generic'
+): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val;
+  const clean = val.replace(/^@/, '');
+  if (type === 'instagram') return `https://www.instagram.com/${clean}/`;
+  if (type === 'facebook') return `https://www.facebook.com/${clean}/`;
+  if (type === 'youtube') return `https://youtube.com/@${clean}`;
+  return `https://${val}`;
 }
 
 export function SitePublicView({
@@ -1588,28 +1605,46 @@ export function SitePublicView({
                     )}
                     {contact.instagram && (
                       <a
-                        href={
-                          /^https?:\/\//i.test(contact.instagram)
-                            ? contact.instagram
-                            : `https://instagram.com/${contact.instagram.replace(/^@/, '')}`
-                        }
+                        href={resolveSocialUrl(contact.instagram, 'instagram')}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`inline-flex h-10 items-center gap-1.5 border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] hover:bg-[#FAFBFD] ${btnShape}`}
                       >
-                        <Instagram className="h-4 w-4" />
+                        <Instagram className="h-4 w-4 text-[#E1306C]" />
                         <span>Instagram</span>
                       </a>
                     )}
-                    {contact.maps_url && (
+                    {contact.facebook && (
                       <a
-                        href={contact.maps_url}
+                        href={resolveSocialUrl(contact.facebook, 'facebook')}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`inline-flex h-10 items-center gap-1.5 border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] hover:bg-[#FAFBFD] ${btnShape}`}
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        <span>Abrir no Maps</span>
+                        <Facebook className="h-4 w-4 text-[#1877F2]" />
+                        <span>Facebook</span>
+                      </a>
+                    )}
+                    {contact.youtube && (
+                      <a
+                        href={resolveSocialUrl(contact.youtube, 'youtube')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex h-10 items-center gap-1.5 border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] hover:bg-[#FAFBFD] ${btnShape}`}
+                      >
+                        <Youtube className="h-4 w-4 text-[#FF0000]" />
+                        <span>YouTube</span>
+                      </a>
+                    )}
+                    {contact.website && !contact.website.includes('instagram.com') && (
+                      <a
+                        href={resolveSocialUrl(contact.website, 'generic')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex h-10 items-center gap-1.5 border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] hover:bg-[#FAFBFD] ${btnShape}`}
+                      >
+                        <Globe className="h-4 w-4 text-[#6E7785]" />
+                        <span>Website</span>
                       </a>
                     )}
                     {googleReviewsUrl && (
@@ -1619,8 +1654,19 @@ export function SitePublicView({
                         rel="noopener noreferrer"
                         className={`inline-flex h-10 items-center gap-1.5 border border-[#E6C596] bg-[#FBF4EB] px-4 text-xs font-semibold text-[#9A5B13] hover:bg-[#F5E8D5] ${btnShape}`}
                       >
-                        <Star className="h-3.5 w-3.5 fill-current" />
+                        <Star className="h-3.5 w-3.5 fill-current text-[#D97706]" />
                         <span>Avaliações no Google</span>
+                      </a>
+                    )}
+                    {contact.maps_url && (
+                      <a
+                        href={contact.maps_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex h-10 items-center gap-1.5 border border-[#DCE0E6] bg-white px-4 text-xs font-semibold text-[#111418] hover:bg-[#FAFBFD] ${btnShape}`}
+                      >
+                        <MapPin className="h-3.5 w-3.5 text-[#0E7A46]" />
+                        <span>Ver no Maps</span>
                       </a>
                     )}
                   </div>
@@ -2210,6 +2256,71 @@ export function SitePublicView({
                 <span>Painel ADM</span>
               </button>
             </div>
+
+            {(contact.instagram || contact.facebook || contact.youtube || googleReviewsUrl || contact.maps_url) && (
+              <div className="mt-3 border-t border-[#ECEFF3] pt-3">
+                <p className="mb-2 text-[11px] font-semibold tracking-wider text-[#6E7785] uppercase">
+                  Redes & Avaliações
+                </p>
+                <div className="flex items-center gap-2">
+                  {contact.instagram && (
+                    <a
+                      href={resolveSocialUrl(contact.instagram, 'instagram')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Instagram"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] text-[#E1306C] hover:bg-[#F3F4F6]"
+                    >
+                      <Instagram className="h-4 w-4" />
+                    </a>
+                  )}
+                  {contact.facebook && (
+                    <a
+                      href={resolveSocialUrl(contact.facebook, 'facebook')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Facebook"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] text-[#1877F2] hover:bg-[#F3F4F6]"
+                    >
+                      <Facebook className="h-4 w-4" />
+                    </a>
+                  )}
+                  {contact.youtube && (
+                    <a
+                      href={resolveSocialUrl(contact.youtube, 'youtube')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="YouTube"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] text-[#FF0000] hover:bg-[#F3F4F6]"
+                    >
+                      <Youtube className="h-4 w-4" />
+                    </a>
+                  )}
+                  {googleReviewsUrl && (
+                    <a
+                      href={googleReviewsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Google Avaliações"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-[#D97706] hover:bg-[#FDE68A]"
+                    >
+                      <Star className="h-4 w-4 fill-current" />
+                    </a>
+                  )}
+                  {contact.maps_url && (
+                    <a
+                      href={contact.maps_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Google Maps"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] text-[#0E7A46] hover:bg-[#F3F4F6]"
+                    >
+                      <MapPin className="h-4 w-4" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -2261,7 +2372,7 @@ export function SitePublicView({
           {settings.layout_rodape === 'completo' && (
             <div
               className={`grid gap-7 border-b border-white/10 pb-8 sm:gap-8 ${
-                isMobilePreview ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'
+                isMobilePreview ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-4'
               }`}
             >
               <div>
@@ -2277,6 +2388,68 @@ export function SitePublicView({
                   {settings.seo_description ||
                     'Estética automotiva especializada com protocolos certificados e acompanhamento digital.'}
                 </p>
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {contact.instagram && (
+                    <a
+                      href={resolveSocialUrl(contact.instagram, 'instagram')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Instagram"
+                      title="Instagram oficial"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                    >
+                      <Instagram className="h-4 w-4" />
+                    </a>
+                  )}
+                  {contact.facebook && (
+                    <a
+                      href={resolveSocialUrl(contact.facebook, 'facebook')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Facebook"
+                      title="Facebook oficial"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                    >
+                      <Facebook className="h-4 w-4" />
+                    </a>
+                  )}
+                  {contact.youtube && (
+                    <a
+                      href={resolveSocialUrl(contact.youtube, 'youtube')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="YouTube"
+                      title="Canal no YouTube"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                    >
+                      <Youtube className="h-4 w-4" />
+                    </a>
+                  )}
+                  {googleReviewsUrl && (
+                    <a
+                      href={googleReviewsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Avaliações no Google"
+                      title="Avaliações no Google"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-[#FBBF24] transition-colors hover:bg-white/20"
+                    >
+                      <Star className="h-4 w-4 fill-current" />
+                    </a>
+                  )}
+                  {contact.maps_url && (
+                    <a
+                      href={contact.maps_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Localização no Maps"
+                      title="Localização no Maps"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                    >
+                      <MapPin className="h-4 w-4" />
+                    </a>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -2307,18 +2480,83 @@ export function SitePublicView({
                   {contact.horarios_atendimento && (
                     <p className="pt-1 text-white/65">{contact.horarios_atendimento}</p>
                   )}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold tracking-wider text-white/60 uppercase">
+                  Nossas Redes Sociais
+                </p>
+                <div className="mt-3 space-y-2 text-xs text-white/85">
+                  {contact.instagram && (
+                    <div>
+                      <a
+                        href={resolveSocialUrl(contact.instagram, 'instagram')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 hover:text-white"
+                      >
+                        <Instagram className="h-4 w-4 text-[#F67280]" />
+                        <span>Instagram Oficial</span>
+                        <ExternalLink className="h-3 w-3 opacity-60" />
+                      </a>
+                    </div>
+                  )}
+                  {contact.facebook && (
+                    <div>
+                      <a
+                        href={resolveSocialUrl(contact.facebook, 'facebook')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 hover:text-white"
+                      >
+                        <Facebook className="h-4 w-4 text-[#60A5FA]" />
+                        <span>Facebook Oficial</span>
+                        <ExternalLink className="h-3 w-3 opacity-60" />
+                      </a>
+                    </div>
+                  )}
+                  {contact.youtube && (
+                    <div>
+                      <a
+                        href={resolveSocialUrl(contact.youtube, 'youtube')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 hover:text-white"
+                      >
+                        <Youtube className="h-4 w-4 text-[#F87171]" />
+                        <span>Canal no YouTube</span>
+                        <ExternalLink className="h-3 w-3 opacity-60" />
+                      </a>
+                    </div>
+                  )}
                   {googleReviewsUrl && (
-                    <p className="pt-1.5">
+                    <div>
                       <a
                         href={googleReviewsUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 font-semibold text-white/90 underline-offset-4 hover:text-white hover:underline"
+                        className="inline-flex items-center gap-2 font-semibold text-[#FBBF24] hover:underline"
                       >
-                        <Star className="h-3.5 w-3.5 text-[#FBBF24] fill-[#FBBF24]" />
-                        <span>Avaliações reais no Google</span>
+                        <Star className="h-4 w-4 fill-current" />
+                        <span>Avaliações Reais no Google</span>
+                        <ExternalLink className="h-3 w-3 opacity-80" />
                       </a>
-                    </p>
+                    </div>
+                  )}
+                  {contact.maps_url && (
+                    <div>
+                      <a
+                        href={contact.maps_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 hover:text-white"
+                      >
+                        <MapPin className="h-4 w-4 text-[#34D399]" />
+                        <span>Rota no Google Maps</span>
+                        <ExternalLink className="h-3 w-3 opacity-60" />
+                      </a>
+                    </div>
                   )}
                 </div>
               </div>

@@ -141,6 +141,7 @@ export interface StudioSettings {
   addressState: string; // emitente.uf
   studioInstagram: string; // emitente.instagram
   studioFacebook: string; // emitente.facebook
+  studioYoutube: string; // emitente.youtube
   studioWebsite: string; // emitente.website
   studioGoogleBusiness: string; // emitente.google_business
   logoDataUrl: string;

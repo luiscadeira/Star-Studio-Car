@@ -309,10 +309,10 @@ export function AgendamentosDbView({
       {/* Header + Mode switcher */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Agendamentos
           </h1>
-          <p className="text-xs text-[#6E7785]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             {tab === 'sql' ? (
               <>
                 Registros da tabela <span className="font-mono">agendamentos</span> com cliente,

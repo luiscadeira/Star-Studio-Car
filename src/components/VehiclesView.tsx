@@ -292,10 +292,10 @@ export function VehiclesView({
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Veículos
           </h1>
-          <p className="text-xs text-[#6E7785]">
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
             Tabela <span className="font-mono">carros</span> vinculada aos clientes e ordens de
             serviço
           </p>
@@ -545,7 +545,7 @@ export function VehiclesView({
                           {v.osCount}
                         </span>
                         {v.lastOsDate && (
-                          <p className="mt-0.5 font-mono text-[9.5px] text-[#6E7785] tabular-nums">
+                          <p className="mt-0.5 font-mono text-[10.5px] text-[#6E7785] tabular-nums">
                             {formatDateBR(v.lastOsDate.slice(0, 10))}
                           </p>
                         )}

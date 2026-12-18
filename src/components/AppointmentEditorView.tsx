@@ -1395,7 +1395,7 @@ export function AppointmentEditorView({
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-2xl font-bold tracking-tight text-[#111418]">
+                <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
                   {draft.customerName.trim()
                     ? draft.customerName
                     : isDbOsPreview

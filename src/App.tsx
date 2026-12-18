@@ -21,6 +21,7 @@ import {
   saveAppSettings,
   updateEmitente,
 } from './utils/starModulesApi';
+import { fetchDbOsDetail } from './utils/starDbApi';
 import {
   type AuthUserProfile,
   fetchAuthBranding,
@@ -68,12 +69,15 @@ import { AdminSiteCmsView } from './components/AdminSiteCmsView';
 import { SitePublicView } from './components/SitePublicView';
 import { ServiceOrderVoucher } from './components/ServiceOrderVoucher';
 import { ImportMessageModal } from './components/ImportMessageModal';
+import { QuickSearchModal } from './components/QuickSearchModal';
+import { OsDetailModal } from './components/OsDetailModal';
 import { PublicQuoteView } from './components/PublicQuoteView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   CalendarClock,
   Car,
   Check,
+  ChevronDown,
   ClipboardCheck,
   ClipboardList,
   ExternalLink,
@@ -88,6 +92,7 @@ import {
   Package,
   Plus,
   Receipt,
+  Search,
   Settings,
   Shield,
   Sun,
@@ -412,11 +417,63 @@ export default function App() {
     return sp.get('adm') === '1' || sp.get('login') === '1' || Boolean(sp.get('view'));
   });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [searchOsId, setSearchOsId] = useState<number | null>(null);
+  const [searchOsDetail, setSearchOsDetail] = useState<DbOsDetail | null>(null);
+  const [searchOsLoading, setSearchOsLoading] = useState(false);
+  const [searchOsError, setSearchOsError] = useState('');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!authUser) return;
+        e.preventDefault();
+        setQuickSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authUser]);
+
+  const handleOpenSearchOs = useCallback(async (idOs: number) => {
+    setSearchOsId(idOs);
+    setSearchOsDetail(null);
+    setSearchOsError('');
+    setSearchOsLoading(true);
+    try {
+      const detail = await fetchDbOsDetail(idOs);
+      setSearchOsDetail(detail);
+    } catch (err) {
+      setSearchOsError(err instanceof Error ? err.message : 'Não foi possível carregar a OS.');
+    } finally {
+      setSearchOsLoading(false);
+    }
+  }, []);
   const [loginStudioName, setLoginStudioName] = useState<string>(
     () => settings.studioName || 'STAR STUDIO CAR'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(ev.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [userMenuOpen]);
   const [appIconVersion, setAppIconVersion] = useState<number>(0);
   const [appIconSyncedOnServer, setAppIconSyncedOnServer] = useState<boolean>(false);
   const [dbCounts, setDbCounts] = useState<DbDashboardData['counts'] | null>(null);
@@ -491,6 +548,7 @@ export default function App() {
       addressState: em.uf,
       studioInstagram: em.instagram,
       studioFacebook: em.facebook,
+      studioYoutube: em.youtube || '',
       studioWebsite: em.website,
       studioGoogleBusiness: em.google_business,
       mapsUrl: em.maps_url || prev.mapsUrl,
@@ -1229,7 +1287,7 @@ export default function App() {
     count?: number;
   }
 
-  const allPrimaryNavItems: NavItem[] = [
+  const allOperationalNavItems: NavItem[] = [
     { id: 'inicio', label: 'Início', icon: Home },
     {
       id: 'clientes',
@@ -1257,12 +1315,6 @@ export default function App() {
       icon: Receipt,
       count: dbCounts?.lancamentos,
     },
-  ];
-  const primaryNavItems = allPrimaryNavItems.filter(
-    (item) => !authUser || canAccessView(authUser, item.id)
-  );
-
-  const allUtilityNavItems: NavItem[] = [
     {
       id: 'editor',
       label: 'Orçamento',
@@ -1275,13 +1327,19 @@ export default function App() {
       icon: ListChecks,
       count: services.filter((s) => s.active).length,
     },
+  ];
+  const primaryNavItems = allOperationalNavItems.filter(
+    (item) => !authUser || canAccessView(authUser, item.id)
+  );
+
+  const allAdminTopNavItems: NavItem[] = [
     { id: 'relatorios', label: 'Relatórios', icon: FileText },
     { id: 'area-cliente', label: 'Área do Cliente', icon: UserCheck },
-    { id: 'site-cms', label: 'Gerenciador do Site', icon: Globe },
+    { id: 'site-cms', label: 'Site', icon: Globe },
     { id: 'configuracoes', label: 'Configurações', icon: Settings },
     { id: 'usuarios', label: 'Usuários', icon: Shield },
   ];
-  const utilityNavItems = allUtilityNavItems.filter(
+  const utilityNavItems = allAdminTopNavItems.filter(
     (item) => !authUser || canAccessView(authUser, item.id)
   );
 
@@ -1407,7 +1465,7 @@ export default function App() {
 
   return (
     <>
-      <div className="no-print flex min-h-screen w-full overflow-x-clip bg-[#F5F6F8] text-[#111418]">
+      <div className="no-print flex min-h-screen w-full flex-col overflow-x-clip bg-[#F5F6F8] text-[#111418]">
         {/* Mobile sidebar backdrop */}
         {mobileMenuOpen && (
           <div
@@ -1417,13 +1475,12 @@ export default function App() {
           />
         )}
 
-        {/* Sidebar Navigation (248px desktop) */}
+        {/* Mobile / Tablet Slide-Over Drawer */}
         <aside
-          className={`fixed inset-y-0 left-0 z-50 flex w-[248px] max-w-[85vw] shrink-0 flex-col border-r border-[#E3E6EC] bg-white transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-w-none lg:translate-x-0 ${
+          className={`fixed inset-y-0 left-0 z-50 flex w-[264px] max-w-[85vw] shrink-0 flex-col border-r border-[#E3E6EC] bg-white transition-transform duration-200 lg:hidden ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          {/* Single-line Brand Zone */}
           <div className="flex h-14 items-center justify-between border-b border-[#ECEFF3] px-5">
             <button
               type="button"
@@ -1443,14 +1500,13 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Fechar menu"
-              className="rounded-md p-1 text-[#525B67] hover:bg-[#F0F2F5] lg:hidden"
+              className="rounded-md p-1 text-[#525B67] hover:bg-[#F0F2F5]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Primary Navigation Links */}
-          <nav className="flex-1 overflow-y-auto p-3" aria-label="Navegação principal">
+          <nav className="flex-1 overflow-y-auto p-3" aria-label="Navegação móvel">
             <div className="space-y-0.5">
               {primaryNavItems.map((item) => {
                 const Icon = item.icon;
@@ -1523,13 +1579,12 @@ export default function App() {
             </div>
           </nav>
 
-          {/* Quiet Footer + Theme Toggle + In-App PWA Install Prompt */}
           <div className="space-y-2.5 border-t border-[#ECEFF3] p-4 text-xs text-[#6E7785]">
             <button
               type="button"
               onClick={handleToggleDarkMode}
               aria-pressed={isDark}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 py-2 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
+              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
             >
               {isDark ? (
                 <>
@@ -1560,8 +1615,11 @@ export default function App() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAccountModalOpen(true)}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-[#E3E6EC] bg-[#FAFBFD] px-2 py-1.5 text-[11px] font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAccountModalOpen(true);
+                  }}
+                  className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-md border border-[#E3E6EC] bg-[#FAFBFD] px-2 text-[11px] font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
                 >
                   <KeyRound className="h-3 w-3 shrink-0 text-[#9A5B13]" />
                   <span className="truncate">Conta</span>
@@ -1569,7 +1627,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-[#E3E6EC] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#525B67] transition-colors hover:border-[#F8C2C2] hover:bg-[#FEE2E2] hover:text-[#B42318]"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-md border border-[#E3E6EC] bg-white px-2.5 text-[11px] font-medium text-[#525B67] transition-colors hover:border-[#F8C2C2] hover:bg-[#FEE2E2] hover:text-[#B42318]"
                 >
                   <LogOut className="h-3 w-3 shrink-0" />
                   <span>Sair</span>
@@ -1592,75 +1650,245 @@ export default function App() {
 
         {/* Main Workspace Area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Top Header Bar — strict single-row contract: Breadcrumb left, 1 primary action right */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-[#E3E6EC] bg-white/95 px-3 backdrop-blur-xs sm:gap-4 sm:px-6 lg:px-8">
-            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                aria-label="Abrir menu"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] text-[#111418] hover:bg-[#F5F6F8] lg:hidden"
-              >
-                <Menu className="h-4 w-4" />
-              </button>
+          {/* Sticky Top Bar: Brand + Actions + Horizontal Navigation Strip */}
+          <header className="sticky top-0 z-30 border-b border-[#E3E6EC] bg-white/95 backdrop-blur-xs">
+            <div className="mx-auto flex h-14 max-w-[1320px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  aria-label="Abrir menu"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] text-[#111418] hover:bg-[#F5F6F8] lg:hidden"
+                >
+                  <Menu className="h-4 w-4" />
+                </button>
 
-              <div className="flex min-w-0 items-center gap-2 text-sm">
-                <span className="hidden truncate whitespace-nowrap text-[#6E7785] sm:inline">
-                  {settings.studioName || 'STAR STUDIO CAR'}
-                </span>
-                <span className="hidden text-[#CBD2DC] sm:inline" aria-hidden="true">
+                <button
+                  type="button"
+                  onClick={() => handleSelectNav(getDefaultViewForUser(authUser))}
+                  className="flex shrink-0 items-center gap-2.5 text-left"
+                >
+                  <BrandMark
+                    src={settings.logoDataUrl || settings.appIconDataUrl}
+                    alt={`Logotipo ${settings.studioName || 'STAR STUDIO CAR'}`}
+                    className="h-7 w-7 shrink-0"
+                  />
+                  <span className="truncate whitespace-nowrap font-display text-sm font-extrabold tracking-tight text-[#111418]">
+                    {settings.studioName || 'STAR STUDIO CAR'}
+                  </span>
+                </button>
+
+                {/* Tablet / Mobile breadcrumb (desktop uses active nav highlight) */}
+                <span className="hidden text-[#CBD2DC] sm:inline lg:hidden" aria-hidden="true">
                   /
                 </span>
-                <span className="truncate whitespace-nowrap font-medium text-[#111418]">
+                <span className="hidden truncate whitespace-nowrap text-sm font-medium text-[#525B67] sm:inline lg:hidden">
                   {VIEW_TITLES[activeView]}
                 </span>
-                {activeView === 'editor' && draft.vehiclePlate && (
+
+                {/* Desktop Management Menus next to Brand Logo */}
+                {utilityNavItems.length > 0 && (
                   <>
-                    <span className="hidden text-[#CBD2DC] md:inline" aria-hidden="true">
-                      /
-                    </span>
-                    <span className="hidden font-mono text-xs whitespace-nowrap text-[#525B67] tabular-nums md:inline">
-                      {draft.vehiclePlate}
-                    </span>
+                    <span
+                      className="mx-1 hidden h-5 w-px shrink-0 bg-[#E3E6EC] lg:block"
+                      aria-hidden="true"
+                    />
+                    <nav
+                      aria-label="Menus administrativos"
+                      className="hidden min-w-0 items-center gap-0.5 overflow-x-auto lg:flex"
+                    >
+                      {utilityNavItems.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeView === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            title={item.id === 'site-cms' ? 'Gerenciador do Site' : item.label}
+                            onClick={() => handleSelectNav(item.id)}
+                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                              isActive
+                                ? 'bg-[#F2F4F7] font-semibold text-[#111418]'
+                                : 'text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]'
+                            }`}
+                          >
+                            <Icon
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+                              }`}
+                            />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </nav>
                   </>
                 )}
               </div>
-            </div>
 
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={handleToggleDarkMode}
-                title={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
-                aria-label={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
-                aria-pressed={isDark}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-white text-[#525B67] transition-colors hover:bg-[#F5F6F8] hover:text-[#111418]"
-              >
-                {isDark ? (
-                  <Sun className="h-4 w-4 text-[#E5A95E]" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
-              <PWAInstallButton
-                variant="header-mobile"
-                studioName={settings.studioName}
-                logoDataUrl={settings.appIconDataUrl || settings.logoDataUrl}
-                onInstalled={() => showToast('Aplicativo instalado com sucesso')}
-                onCopyLink={(url) => copyText(url, 'Link do aplicativo copiado')}
-              />
-              {canUseEditor && canCreateEdit && (
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
-                  onClick={handleCreateNew}
-                  className="inline-flex h-9 whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg bg-[#111418] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#232932] sm:px-3.5"
+                  onClick={() => setQuickSearchOpen(true)}
+                  title="Busca rápida (Ctrl+K)"
+                  aria-label="Busca rápida"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#F0F2F5] hover:text-[#111418]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span className="sm:hidden">Novo</span>
-                  <span className="hidden sm:inline">Novo orçamento</span>
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Buscar</span>
+                  <kbd className="hidden rounded border border-[#DCE0E6] bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-[#6E7785] xl:inline">
+                    Ctrl+K
+                  </kbd>
                 </button>
-              )}
+
+                <button
+                  type="button"
+                  onClick={handleToggleDarkMode}
+                  title={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
+                  aria-label={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
+                  aria-pressed={isDark}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-white text-[#525B67] transition-colors hover:bg-[#F5F6F8] hover:text-[#111418]"
+                >
+                  {isDark ? (
+                    <Sun className="h-4 w-4 text-[#E5A95E]" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+
+                <PWAInstallButton
+                  variant="header-mobile"
+                  studioName={settings.studioName}
+                  logoDataUrl={settings.appIconDataUrl || settings.logoDataUrl}
+                  onInstalled={() => showToast('Aplicativo instalado com sucesso')}
+                  onCopyLink={(url) => copyText(url, 'Link do aplicativo copiado')}
+                />
+
+                {canUseEditor && canCreateEdit && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNew}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#111418] px-3 text-xs font-semibold whitespace-nowrap text-white transition-colors hover:bg-[#232932] sm:px-3.5"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="sm:hidden">Novo</span>
+                    <span className="hidden sm:inline">Novo orçamento</span>
+                  </button>
+                )}
+
+                {/* Compact Desktop Account Dropdown */}
+                <div ref={userMenuRef} className="relative hidden lg:block">
+                  <button
+                    type="button"
+                    onClick={() => setUserMenuOpen((prev) => !prev)}
+                    aria-expanded={userMenuOpen}
+                    aria-haspopup="menu"
+                    className="inline-flex h-9 max-w-[190px] items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
+                  >
+                    <span className="truncate">{authUser.nome.split(' ')[0]}</span>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6E7785]" />
+                  </button>
+
+                  {userMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 mt-1.5 w-60 rounded-xl border border-[#E3E6EC] bg-white p-1.5 shadow-lg"
+                    >
+                      <div className="border-b border-[#ECEFF3] px-2.5 py-2">
+                        <p className="truncate text-xs font-semibold text-[#111418]">
+                          {authUser.nome}
+                        </p>
+                        <p className="truncate text-[11px] text-[#6E7785]">
+                          {authUser.perfil} · {authUser.email}
+                        </p>
+                      </div>
+                      <div className="py-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            setAccountModalOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#111418] hover:bg-[#F5F6F8]"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#9A5B13]" />
+                          <span>Minha conta e senha</span>
+                        </button>
+                        {/^https?:\/\//i.test(settings.mapsUrl.trim()) && (
+                          <a
+                            href={settings.mapsUrl.trim()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            role="menuitem"
+                            onClick={() => setUserMenuOpen(false)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#6E7785]" />
+                            <span>Localização no Maps</span>
+                          </a>
+                        )}
+                      </div>
+                      <div className="border-t border-[#ECEFF3] pt-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            void handleLogout();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#B42318] hover:bg-[#FEE2E2]"
+                        >
+                          <LogOut className="h-3.5 w-3.5 shrink-0" />
+                          <span>Sair do sistema</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
+
+            {/* Desktop Operational Module Navigation Bar */}
+            <nav
+              aria-label="Navegação operacional"
+              className="hidden border-t border-[#ECEFF3] bg-white lg:block"
+            >
+              <div className="mx-auto flex max-w-[1320px] items-center gap-1 overflow-x-auto px-6 lg:px-8">
+                {primaryNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive =
+                    activeView === item.id ||
+                    (item.id === 'agendamentos' && activeView === 'agenda') ||
+                    (item.id === 'lancamentos' && activeView === 'financeiro');
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      onClick={() => handleSelectNav(item.id)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'border-[#9A5B13] font-semibold text-[#111418]'
+                          : 'border-transparent text-[#525B67] hover:border-[#D4D9E2] hover:text-[#111418]'
+                      }`}
+                    >
+                      <Icon
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+                        }`}
+                      />
+                      <span>{item.label}</span>
+                      {item.count !== undefined && (
+                        <span className="ml-0.5 hidden font-mono text-[11px] text-[#6E7785] tabular-nums xl:inline">
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
           </header>
 
           {/* Content Viewport */}
@@ -1673,6 +1901,8 @@ export default function App() {
                 onNavigate={handleSelectNav}
                 onOpenDbOsInEditor={handleOpenDbOsInEditor}
                 onCreateNewVoucher={handleCreateNew}
+                onCreateForDate={(iso) => createFreshForDate(iso, { recordType: 'agendamento' })}
+                onNotify={showToast}
                 onCreateQuoteForFollowUp={(prefill) =>
                   createFreshForDate(todayISO(), {
                     customerName: prefill.customerName,
@@ -1947,6 +2177,38 @@ export default function App() {
             setAuthUser(updated);
             showToast('Dados de acesso atualizados com sucesso');
           }}
+        />
+      )}
+
+      {/* Global Quick Search Modal (Ctrl+K) */}
+      <QuickSearchModal
+        open={quickSearchOpen}
+        canViewFinance={canViewFinance}
+        onClose={() => setQuickSearchOpen(false)}
+        onSelectOs={(idOs) => void handleOpenSearchOs(idOs)}
+        onSelectClient={() => handleSelectNav('clientes')}
+        onSelectVehicle={() => handleSelectNav('veiculos')}
+      />
+
+      {/* OS Detail Modal triggered from Quick Search */}
+      {searchOsId !== null && (
+        <OsDetailModal
+          os={searchOsDetail}
+          loading={searchOsLoading}
+          error={searchOsError}
+          canViewFinance={canViewFinance}
+          canCreateEdit={canCreateEdit}
+          settings={settings}
+          emitente={dbEmitente}
+          onClose={() => setSearchOsId(null)}
+          onOpenInEditor={
+            canUseEditor
+              ? (detail) => {
+                  setSearchOsId(null);
+                  handleOpenDbOsInEditor(detail);
+                }
+              : undefined
+          }
         />
       )}
 

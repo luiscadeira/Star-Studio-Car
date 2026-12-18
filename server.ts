@@ -1737,6 +1737,98 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Calendar endpoint (MapOS painel.php style: OS + Agendamentos)
+  app.get(
+    '/api/db/calendario',
+    requireAppHeader,
+    requirePerm((p) => p.inicio || p.os || p.agendamentos),
+    (req: Request, res: Response) => {
+      try {
+        const start = typeof req.query.start === 'string' ? req.query.start : undefined;
+        const end = typeof req.query.end === 'string' ? req.query.end : undefined;
+        const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+        const tipo = typeof req.query.tipo === 'string' ? req.query.tipo : undefined;
+        const result = starModules.getCalendarEvents({ start, end, status, tipo });
+        if (!canSeeFinance(req)) {
+          result.events = result.events.map((ev) => ({ ...ev, valorTotal: 0 }));
+        }
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao carregar calendário.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/db/calendario/reagendar',
+    requireAppHeader,
+    requirePerm((p) => p.criarEditar && (p.os || p.agendamentos)),
+    (req: Request, res: Response) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const kind = body.kind;
+        const id = Number(body.id);
+        const newDate = typeof body.newDate === 'string' ? body.newDate.trim() : '';
+
+        if (kind !== 'os' && kind !== 'agendamento') {
+          res.status(400).json({ ok: false, error: 'Tipo inválido para reagendamento.' });
+          return;
+        }
+        const authUser = (req as AuthedRequest).authUser;
+        if (authUser && !authUser.isAdmin) {
+          if (kind === 'os' && !authUser.permissions.os) {
+            res.status(403).json({ ok: false, error: 'Sem permissão para reagendar OS.' });
+            return;
+          }
+          if (kind === 'agendamento' && !authUser.permissions.agendamentos) {
+            res.status(403).json({ ok: false, error: 'Sem permissão para reagendar agendamentos.' });
+            return;
+          }
+        }
+        const result = starModules.rescheduleCalendarEvent({ kind, id, newDate });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao reagendar evento.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/busca',
+    requireAppHeader,
+    requirePerm((p) => p.inicio || p.clientes || p.veiculos || p.os),
+    (req: Request, res: Response) => {
+      try {
+        const q = typeof req.query.q === 'string' ? req.query.q : '';
+        const result = starModules.globalQuickSearch(q);
+        const authUser = (req as AuthedRequest).authUser;
+        const isAdmin = Boolean(authUser?.isAdmin);
+        const perms = authUser?.permissions;
+
+        if (!isAdmin && perms) {
+          if (!perms.clientes && !perms.inicio) result.clientes = [];
+          if (!perms.veiculos && !perms.inicio) result.veiculos = [];
+          if (!perms.os && !perms.inicio) result.os = [];
+        }
+        if (!canSeeFinance(req)) {
+          result.os = result.os.map((o) => ({ ...o, valorTotal: 0 }));
+        }
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao executar busca rápida.',
+        });
+      }
+    }
+  );
+
   app.get(
     '/api/db/lookups',
     requireAppHeader,

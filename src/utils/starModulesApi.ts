@@ -294,6 +294,7 @@ export interface DbEmitente {
   url_logo: string;
   instagram: string;
   facebook: string;
+  youtube: string;
   website: string;
   google_business: string;
   responsavel: string;
@@ -1339,4 +1340,93 @@ export async function fetchSkuReport(params?: {
   return data.report;
 }
 
+export interface DbCalendarEvent {
+  id: string;
+  kind: 'os' | 'agendamento' | 'retorno';
+  sourceId: number;
+  numeroOs: number | null;
+  title: string;
+  start: string;
+  end: string;
+  timeStart: string;
+  timeEnd: string;
+  status: string;
+  clienteNome: string;
+  clienteTelefone: string;
+  veiculo: string;
+  placa: string;
+  servico: string;
+  observacoes: string;
+  valorTotal: number;
+  faturado: boolean;
+  origemData?: string;
+}
 
+export async function fetchCalendarEvents(params: {
+  start: string;
+  end: string;
+  status?: string;
+  tipo?: 'todos' | 'os' | 'agendamento' | 'retorno';
+}): Promise<{ events: DbCalendarEvent[]; osStatuses: string[]; start: string; end: string }> {
+  const qs = new URLSearchParams();
+  qs.set('start', params.start);
+  qs.set('end', params.end);
+  if (params.status && params.status !== 'todos') qs.set('status', params.status);
+  if (params.tipo && params.tipo !== 'todos') qs.set('tipo', params.tipo);
+  return apiJson<{
+    ok: true;
+    events: DbCalendarEvent[];
+    osStatuses: string[];
+    start: string;
+    end: string;
+  }>(`/api/db/calendario?${qs.toString()}`);
+}
+
+export async function rescheduleCalendarEvent(payload: {
+  kind: 'os' | 'agendamento';
+  id: number;
+  newDate: string;
+}): Promise<{ ok: true; kind: 'os' | 'agendamento'; id: number; start: string; end: string }> {
+  return apiJson<{ ok: true; kind: 'os' | 'agendamento'; id: number; start: string; end: string }>(
+    '/api/db/calendario/reagendar',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export interface DbGlobalSearchResult {
+  clientes: Array<{
+    idClientes: number;
+    numero_cadastro: number;
+    nomeCliente: string;
+    telefone: string;
+    documento: string;
+  }>;
+  veiculos: Array<{
+    idCarros: number;
+    idClientes: number;
+    clienteNome: string;
+    carro: string;
+    montadora: string;
+    placa: string;
+    cor: string;
+  }>;
+  os: Array<{
+    idOs: number;
+    numero_os: number;
+    status: string;
+    dataInicial: string;
+    valorTotal: number;
+    faturado: boolean;
+    clienteNome: string;
+    veiculo: string;
+    placa: string;
+  }>;
+}
+
+export async function fetchGlobalSearch(q: string): Promise<DbGlobalSearchResult> {
+  const qs = new URLSearchParams({ q: q.trim() });
+  return apiJson<{ ok: true } & DbGlobalSearchResult>(`/api/db/busca?${qs.toString()}`);
+}
