@@ -312,6 +312,17 @@ export class StarClientPortal {
         criado_em TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_rec_senhas_cli_user ON recuperacao_senhas_clientes(usuario_cliente_id, usado);
+
+      CREATE TABLE IF NOT EXISTS atualizacao_links_clientes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        clientes_id INTEGER NOT NULL REFERENCES clientes(idClientes) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        usado INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL,
+        criado_em TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_atualizacao_links_token ON atualizacao_links_clientes(token_hash);
+      CREATE INDEX IF NOT EXISTS idx_atualizacao_links_cli ON atualizacao_links_clientes(clientes_id);
     `);
 
     const existingCfg = db
@@ -2594,5 +2605,255 @@ export class StarClientPortal {
         email: String(l.email ?? ''),
       })),
     };
+  }
+
+  public adminGenerateClientUpdateLink(idClientes: number, baseUrl = ''): {
+    ok: true;
+    token: string;
+    link: string;
+    expiresAt: number;
+  } {
+    const db = this.getDb();
+    const cli = db.prepare('SELECT idClientes, nomeCliente, email FROM clientes WHERE idClientes = ?').get(idClientes) as
+      | { idClientes: number; nomeCliente: string; email: string }
+      | undefined;
+    if (!cli) throw new Error('Cliente não encontrado.');
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours TTL
+    const now = nowSql();
+
+    db.prepare('UPDATE atualizacao_links_clientes SET usado = 1 WHERE clientes_id = ? AND usado = 0').run(idClientes);
+    db.prepare(`
+      INSERT INTO atualizacao_links_clientes (clientes_id, token_hash, usado, expires_at, criado_em)
+      VALUES (?, ?, 0, ?, ?)
+    `).run(idClientes, tokenHash, expiresAt, now);
+
+    const portal = db.prepare('SELECT idUsuarioCliente FROM usuarios_clientes WHERE clientes_id = ?').get(idClientes) as
+      | { idUsuarioCliente: number }
+      | undefined;
+    if (portal) {
+      this.logAccessEvent(db, portal.idUsuarioCliente, 'link_atualizacao', 'ADM', 'Link seguro de atualização gerado');
+    }
+
+    const link = `${baseUrl ? baseUrl.replace(/\/$/, '') : ''}/?update_token=${rawToken}`;
+    return { ok: true, token: rawToken, link, expiresAt };
+  }
+
+  public getClientDataByToken(rawToken: string) {
+    if (!rawToken || !/^[a-f0-9]{64}$/.test(rawToken.trim())) {
+      return { ok: false, error: 'Link de atualização inválido.' };
+    }
+    const db = this.getDb();
+    const tokenHash = hashToken(rawToken.trim());
+    const row = db
+      .prepare('SELECT clientes_id, expires_at, usado FROM atualizacao_links_clientes WHERE token_hash = ?')
+      .get(tokenHash) as { clientes_id: number; expires_at: number; usado: number } | undefined;
+
+    if (!row) {
+      return { ok: false, error: 'Link de atualização não encontrado ou expirado.' };
+    }
+    if (row.usado === 1) {
+      return { ok: false, error: 'Este link de atualização já foi utilizado anteriormente.' };
+    }
+    if (row.expires_at <= Date.now()) {
+      return { ok: false, error: 'Este link de atualização expirou (prazo de 24 horas).' };
+    }
+
+    const client = db.prepare('SELECT * FROM clientes WHERE idClientes = ?').get(row.clientes_id) as Record<string, unknown> | undefined;
+    if (!client) {
+      return { ok: false, error: 'Cadastro do cliente não encontrado.' };
+    }
+
+    const portal = db.prepare('SELECT idUsuarioCliente, email, status FROM usuarios_clientes WHERE clientes_id = ?').get(row.clientes_id) as
+      | { idUsuarioCliente: number; email: string; status: string }
+      | undefined;
+
+    const vehicles = this.listVehiclesForClient(row.clientes_id);
+
+    return {
+      ok: true,
+      cliente: {
+        idClientes: Number(client.idClientes),
+        numero_cadastro: Number(client.numero_cadastro ?? client.idClientes),
+        nomeCliente: String(client.nomeCliente ?? ''),
+        documento: String(client.documento ?? ''),
+        telefone: String(client.telefone ?? ''),
+        celular: String(client.celular ?? ''),
+        email: String((portal?.email || client.email) ?? ''),
+        cep: String(client.cep ?? ''),
+        rua: String(client.rua ?? ''),
+        numero: String(client.numero ?? ''),
+        complemento: String(client.complemento ?? ''),
+        bairro: String(client.bairro ?? ''),
+        cidade: String(client.cidade ?? ''),
+        estado: String(client.estado ?? ''),
+        hasPortal: Boolean(portal),
+        portalStatus: portal ? String(portal.status) : 'sem_acesso',
+      },
+      vehicles,
+    };
+  }
+
+  public verifyAndUpdateViaToken(rawToken: string, input: Record<string, unknown>) {
+    if (!rawToken || !/^[a-f0-9]{64}$/.test(rawToken.trim())) {
+      throw new Error('Link de atualização inválido.');
+    }
+    const db = this.getDb();
+    const tokenHash = hashToken(rawToken.trim());
+    const row = db
+      .prepare('SELECT id, clientes_id, expires_at, usado FROM atualizacao_links_clientes WHERE token_hash = ?')
+      .get(tokenHash) as { id: number; clientes_id: number; expires_at: number; usado: number } | undefined;
+
+    if (!row || row.usado === 1 || row.expires_at <= Date.now()) {
+      throw new Error('Este link de atualização é inválido, já foi utilizado ou expirou.');
+    }
+
+    const clientesId = Number(row.clientes_id);
+    const nome = cleanStr(input.nomeCliente, 255);
+    const telefone = cleanStr(input.telefone, 20);
+    const celular = cleanStr(input.celular || input.telefone, 20);
+    const email = normalizeEmail(input.email);
+    const cepDigits = digitsOnly(input.cep);
+    const cep = cepDigits.length === 8 ? `${cepDigits.slice(0, 5)}-${cepDigits.slice(5)}` : cleanStr(input.cep, 20);
+    const rua = cleanStr(input.rua, 70);
+    const numero = cleanStr(input.numero, 15);
+    const complemento = cleanStr(input.complemento, 100);
+    const bairro = cleanStr(input.bairro, 45);
+    const cidade = cleanStr(input.cidade, 45);
+    const estado = cleanStr(input.estado, 2).toUpperCase();
+    const novaSenha = typeof input.novaSenha === 'string' ? input.novaSenha : '';
+
+    if (nome.length < 3) throw new Error('Informe o nome completo.');
+    if (!isValidEmail(email)) throw new Error('Informe um e-mail válido.');
+    if (cepDigits.length !== 8) throw new Error('Informe um CEP válido com 8 dígitos.');
+    if (!rua || !cidade || estado.length < 2) throw new Error('Preencha o endereço completo.');
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE clientes SET
+          nomeCliente = ?, telefone = ?, celular = ?, email = ?,
+          cep = ?, rua = ?, numero = ?, complemento = ?, bairro = ?, cidade = ?, estado = ?
+        WHERE idClientes = ?
+      `).run(nome, telefone || celular, celular || telefone, email, cep, rua, numero, complemento, bairro, cidade, estado, clientesId);
+
+      const portal = db.prepare('SELECT idUsuarioCliente FROM usuarios_clientes WHERE clientes_id = ?').get(clientesId) as
+        | { idUsuarioCliente: number }
+        | undefined;
+
+      if (portal) {
+        const dupEmail = db.prepare('SELECT 1 FROM usuarios_clientes WHERE email = ? AND idUsuarioCliente <> ?').get(email, portal.idUsuarioCliente);
+        if (dupEmail) throw new Error('Este e-mail já está em uso por outra conta no portal.');
+
+        if (novaSenha) {
+          if (novaSenha.length < 6 || novaSenha.length > 128) {
+            throw new Error('A nova senha deve ter entre 6 e 128 caracteres.');
+          }
+          const senhaHash = bcrypt.hashSync(novaSenha, 10);
+          db.prepare('UPDATE usuarios_clientes SET email = ?, senha_hash = ?, atualizado_em = ? WHERE idUsuarioCliente = ?').run(
+            email,
+            senhaHash,
+            nowSql(),
+            portal.idUsuarioCliente
+          );
+          db.prepare('DELETE FROM sessoes_clientes WHERE usuario_cliente_id = ?').run(portal.idUsuarioCliente);
+        } else {
+          db.prepare('UPDATE usuarios_clientes SET email = ?, atualizado_em = ? WHERE idUsuarioCliente = ?').run(email, nowSql(), portal.idUsuarioCliente);
+        }
+
+        this.logAccessEvent(db, portal.idUsuarioCliente, 'auto_atualizacao', 'LINK', 'Dados atualizados via link seguro');
+      }
+
+      db.prepare('UPDATE carros SET nome_cliente = ? WHERE idClientes = ?').run(nome, clientesId);
+      db.prepare('UPDATE atualizacao_links_clientes SET usado = 1 WHERE id = ?').run(row.id);
+
+      db.exec('COMMIT;');
+      return { ok: true, message: 'Seus dados foram atualizados com sucesso!' };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public adminUpdateClientAccess(
+    idClientes: number,
+    input: { email?: unknown; senha?: unknown; status?: unknown }
+  ) {
+    const db = this.getDb();
+    const cli = db.prepare('SELECT idClientes, email FROM clientes WHERE idClientes = ?').get(idClientes) as
+      | { idClientes: number; email: string }
+      | undefined;
+    if (!cli) throw new Error('Cliente não encontrado.');
+
+    const email = normalizeEmail(input.email);
+    const senha = typeof input.senha === 'string' ? input.senha : '';
+    const statusRaw = String(input.status || 'ativo').toLowerCase();
+    const status = statusRaw === 'bloqueado' ? 'bloqueado' : 'ativo';
+
+    if (email && !isValidEmail(email)) {
+      throw new Error('Informe um e-mail válido para o acesso.');
+    }
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const portal = db.prepare('SELECT idUsuarioCliente FROM usuarios_clientes WHERE clientes_id = ?').get(idClientes) as
+        | { idUsuarioCliente: number }
+        | undefined;
+
+      const finalEmail = email || cli.email;
+      if (!finalEmail) throw new Error('E-mail é obrigatório para o acesso ao portal.');
+
+      if (portal) {
+        const dupEmail = db.prepare('SELECT 1 FROM usuarios_clientes WHERE email = ? AND idUsuarioCliente <> ?').get(finalEmail, portal.idUsuarioCliente);
+        if (dupEmail) throw new Error('Este e-mail já está em uso por outro usuário no portal.');
+
+        if (senha) {
+          if (senha.length < 6 || senha.length > 128) {
+            throw new Error('A senha deve ter entre 6 e 128 caracteres.');
+          }
+          const senhaHash = bcrypt.hashSync(senha, 10);
+          db.prepare('UPDATE usuarios_clientes SET email = ?, senha_hash = ?, status = ?, atualizado_em = ? WHERE idUsuarioCliente = ?').run(
+            finalEmail,
+            senhaHash,
+            status,
+            nowSql(),
+            portal.idUsuarioCliente
+          );
+          db.prepare('DELETE FROM sessoes_clientes WHERE usuario_cliente_id = ?').run(portal.idUsuarioCliente);
+        } else {
+          db.prepare('UPDATE usuarios_clientes SET email = ?, status = ?, atualizado_em = ? WHERE idUsuarioCliente = ?').run(
+            finalEmail,
+            status,
+            nowSql(),
+            portal.idUsuarioCliente
+          );
+        }
+
+        if (status === 'bloqueado') {
+          db.prepare('DELETE FROM sessoes_clientes WHERE usuario_cliente_id = ?').run(portal.idUsuarioCliente);
+        }
+        this.logAccessEvent(db, portal.idUsuarioCliente, 'alteracao_adm', 'ADM', 'Dados de acesso atualizados pelo ADM');
+      } else {
+        if (!senha || senha.length < 6) {
+          throw new Error('Para criar acesso, informe uma senha inicial com pelo menos 6 caracteres.');
+        }
+        const senhaHash = bcrypt.hashSync(senha, 10);
+        const now = nowSql();
+        const ins = db.prepare(`
+          INSERT INTO usuarios_clientes (clientes_id, email, senha_hash, status, criado_em, atualizado_em)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(idClientes, finalEmail, senhaHash, status, now, now);
+        this.logAccessEvent(db, Number(ins.lastInsertRowid), 'cadastro', 'ADM', 'Acesso criado pelo ADM na edição');
+      }
+
+      db.prepare('UPDATE clientes SET email = ? WHERE idClientes = ?').run(finalEmail, idClientes);
+      db.exec('COMMIT;');
+      return { ok: true };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
   }
 }

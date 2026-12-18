@@ -837,3 +837,77 @@ export async function fetchClientOsPhotoBlobUrl(photoId: number): Promise<string
   return URL.createObjectURL(blob);
 }
 
+export async function generateAdmClientUpdateLink(idClientes: number): Promise<{
+  ok: true;
+  token: string;
+  link: string;
+  expiresAt: number;
+}> {
+  return admPortalReq(`/api/db/portal-adm/clients/${idClientes}/update-link`, {
+    method: 'POST',
+  });
+}
+
+export async function updateAdmClientAccess(
+  idClientes: number,
+  payload: { email?: string; senha?: string; status?: string }
+): Promise<{ ok: true }> {
+  return admPortalReq(`/api/db/portal-adm/clients/${idClientes}/access`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchClientDataByUpdateToken(token: string): Promise<{
+  ok: true;
+  cliente: {
+    idClientes: number;
+    numero_cadastro: number;
+    nomeCliente: string;
+    documento: string;
+    telefone: string;
+    celular: string;
+    email: string;
+    cep: string;
+    rua: string;
+    numero: string;
+    complemento: string;
+    bairro: string;
+    cidade: string;
+    estado: string;
+    hasPortal: boolean;
+    portalStatus: string;
+  };
+  vehicles: ClientVehicleRecord[];
+}> {
+  const res = await fetch(`/api/public/client-update/${encodeURIComponent(token)}`, {
+    headers: { 'X-Requested-With': 'StarStudioApp' },
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(data?.error || 'Link de atualização inválido ou expirado.');
+  }
+  return data;
+}
+
+export async function submitClientUpdateViaToken(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: true; message: string }> {
+  const res = await fetch(`/api/public/client-update/${encodeURIComponent(token)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'StarStudioApp',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(data?.error || 'Não foi possível atualizar os dados.');
+  }
+  return data;
+}
+
+

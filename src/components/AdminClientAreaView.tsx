@@ -59,6 +59,8 @@ import {
   toggleAdmPortalAccountStatus,
   updateAdmClientProfile,
   updateAdmPortalSettings,
+  updateAdmClientAccess,
+  generateAdmClientUpdateLink,
 } from '../utils/clientPortalApi';
 
 type AdminClientSubmenu =
@@ -193,6 +195,15 @@ export function AdminClientAreaView({
   const [editingDossierProfile, setEditingDossierProfile] = useState(false);
   const [dossierProfileForm, setDossierProfileForm] = useState<Record<string, string>>({});
   const [savingDossierProfile, setSavingDossierProfile] = useState(false);
+  const [editingAccess, setEditingAccess] = useState(false);
+  const [accessForm, setAccessForm] = useState({
+    email: '',
+    senha: '',
+    confirmarSenha: '',
+    status: 'ativo' as 'ativo' | 'bloqueado',
+  });
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [generatingUpdateLink, setGeneratingUpdateLink] = useState(false);
 
   // Quick Provision Access Modal & Add Vehicle to Dossier
   const [provisionTarget, setProvisionTarget] = useState<{
@@ -341,6 +352,7 @@ export function AdminClientAreaView({
     setDossierLoading(true);
     setDossierTab('dados');
     setEditingDossierProfile(false);
+    setEditingAccess(false);
     try {
       const res = await fetchAdmClientDossier(idClientes);
       setDossier(res.dossier);
@@ -358,10 +370,66 @@ export function AdminClientAreaView({
         estado: res.dossier.cliente.estado,
         observacoes: res.dossier.cliente.observacoes,
       });
+      setAccessForm({
+        email: res.dossier.portal?.email || res.dossier.cliente.email || '',
+        senha: '',
+        confirmarSenha: '',
+        status: res.dossier.portal?.status || 'ativo',
+      });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Erro ao abrir ficha do cliente.', true);
     } finally {
       setDossierLoading(false);
+    }
+  };
+
+  const handleSaveAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dossier) return;
+    if (accessForm.senha && accessForm.senha.length < 6) {
+      onNotify('A nova senha deve ter pelo menos 6 caracteres.', true);
+      return;
+    }
+    if (accessForm.senha && accessForm.senha !== accessForm.confirmarSenha) {
+      onNotify('As senhas não conferem.', true);
+      return;
+    }
+    setSavingAccess(true);
+    try {
+      await updateAdmClientAccess(dossier.cliente.idClientes, {
+        email: accessForm.email,
+        senha: accessForm.senha || undefined,
+        status: accessForm.status,
+      });
+      onNotify('Dados de acesso atualizados com sucesso!');
+      setEditingAccess(false);
+      await openClientDossier(dossier.cliente.idClientes);
+      void loadClientsTab();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao atualizar acesso.', true);
+    } finally {
+      setSavingAccess(false);
+    }
+  };
+
+  const handleSendUpdateLink = async (viaWhatsapp: boolean) => {
+    if (!dossier) return;
+    setGeneratingUpdateLink(true);
+    try {
+      const res = await generateAdmClientUpdateLink(dossier.cliente.idClientes);
+      if (viaWhatsapp) {
+        const msg = `Olá ${dossier.cliente.nomeCliente}, aqui está o link seguro para atualizar seus dados e veículos na STAR STUDIO CAR:\n\n${res.link}\n\n(Válido por 24 horas).`;
+        const phone = dossier.cliente.celular || dossier.cliente.telefone || '';
+        const url = `https://wa.me/55${phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
+        window.open(url, '_blank');
+      } else {
+        onCopyText(res.link, 'Link de atualização copiado com sucesso!');
+      }
+      onNotify('Link de atualização gerado com sucesso.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao gerar link.', true);
+    } finally {
+      setGeneratingUpdateLink(false);
     }
   };
 
@@ -1800,6 +1868,127 @@ export function AdminClientAreaView({
                               </button>
                             )}
                           </div>
+                        )}
+                      </div>
+
+                      {/* DADOS DE ACESSO À ÁREA DO CLIENTE */}
+                      <div className="rounded-xl border border-[#E3E6EC] bg-white p-4 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h4 className="font-bold text-[#111418]">Dados de Acesso à Área do Cliente</h4>
+                            <p className="text-[11px] text-[#6E7785]">
+                              Gerencie e-mail de acesso, senha, status da conta ou envie link seguro para o cliente atualizar seus dados.
+                            </p>
+                          </div>
+                          {canCreateEdit && (
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={generatingUpdateLink}
+                                onClick={() => void handleSendUpdateLink(false)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 font-semibold text-[#111418] hover:bg-[#F0F2F5]"
+                              >
+                                <Copy className="h-3.5 w-3.5 text-[#9A5B13]" />
+                                <span>Copiar Link de Atualização</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={generatingUpdateLink}
+                                onClick={() => void handleSendUpdateLink(true)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#B8E3CB] bg-[#ECFDF3] px-3 font-semibold text-[#0E7A46] hover:bg-[#D1FAE5]"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                <span>Enviar Link via WhatsApp</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {!editingAccess ? (
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] p-3 text-xs">
+                            <div>
+                              <p>
+                                <span className="text-[#6E7785]">E-mail de acesso:</span>{' '}
+                                <strong className="font-mono">{dossier.portal?.email || dossier.cliente.email || 'Não configurado'}</strong>
+                              </p>
+                              <p className="mt-0.5">
+                                <span className="text-[#6E7785]">Status da conta:</span>{' '}
+                                <strong className={dossier.portal?.status === 'bloqueado' ? 'text-[#B42318]' : 'text-[#0E7A46]'}>
+                                  {dossier.portal ? (dossier.portal.status === 'ativo' ? 'Ativa' : 'Bloqueada') : 'Sem acesso'}
+                                </strong>
+                              </p>
+                            </div>
+                            {canCreateEdit && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingAccess(true)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-white px-3 font-semibold text-[#111418]"
+                              >
+                                <KeyRound className="h-3.5 w-3.5 text-[#9A5B13]" />
+                                <span>Alterar acesso / senha</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <form onSubmit={(e) => void handleSaveAccess(e)} className="grid grid-cols-1 gap-3 rounded-lg border border-[#ECEFF3] p-3.5 sm:grid-cols-2">
+                            <div>
+                              <label className="block font-semibold">E-mail de acesso *</label>
+                              <input
+                                type="email"
+                                required
+                                value={accessForm.email}
+                                onChange={(e) => setAccessForm((p) => ({ ...p, email: e.target.value }))}
+                                className="mt-1 h-9 w-full rounded-lg border border-[#DCE0E6] px-2.5 text-sm"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold">Status da conta</label>
+                              <select
+                                value={accessForm.status}
+                                onChange={(e) => setAccessForm((p) => ({ ...p, status: e.target.value as 'ativo' | 'bloqueado' }))}
+                                className="mt-1 h-9 w-full rounded-lg border border-[#DCE0E6] px-2.5 text-sm"
+                              >
+                                <option value="ativo">Ativa</option>
+                                <option value="bloqueado">Bloqueada</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block font-semibold">Nova senha (deixe em branco para manter)</label>
+                              <input
+                                type="password"
+                                value={accessForm.senha}
+                                onChange={(e) => setAccessForm((p) => ({ ...p, senha: e.target.value }))}
+                                placeholder="Mínimo 6 caracteres"
+                                className="mt-1 h-9 w-full rounded-lg border border-[#DCE0E6] px-2.5 text-sm"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold">Confirmar nova senha</label>
+                              <input
+                                type="password"
+                                value={accessForm.confirmarSenha}
+                                onChange={(e) => setAccessForm((p) => ({ ...p, confirmarSenha: e.target.value }))}
+                                placeholder="Repita a nova senha"
+                                className="mt-1 h-9 w-full rounded-lg border border-[#DCE0E6] px-2.5 text-sm"
+                              />
+                            </div>
+                            <div className="flex justify-end gap-2 sm:col-span-2 pt-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingAccess(false)}
+                                className="h-8 rounded-lg border border-[#E3E6EC] px-3 font-semibold"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={savingAccess}
+                                className="h-8 rounded-lg bg-[#111418] px-4 font-semibold text-white"
+                              >
+                                {savingAccess ? 'Salvando...' : 'Salvar acesso'}
+                              </button>
+                            </div>
+                          </form>
                         )}
                       </div>
 

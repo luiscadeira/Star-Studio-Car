@@ -73,6 +73,8 @@ import {
   setClientUnauthorizedHandler,
   updateClientProfile,
   updateClientVehicle,
+  fetchClientDataByUpdateToken,
+  submitClientUpdateViaToken,
 } from '../utils/clientPortalApi';
 
 type PortalTab =
@@ -231,6 +233,80 @@ export function ClientPortalView({
     return () => {
       active = false;
     };
+  }, []);
+
+  const [updateTokenParam, setUpdateTokenParam] = useState<string | null>(null);
+  const [updateTokenLoading, setUpdateTokenLoading] = useState(false);
+  const [updateTokenData, setUpdateTokenData] = useState<{
+    cliente: {
+      idClientes: number;
+      numero_cadastro: number;
+      nomeCliente: string;
+      documento: string;
+      telefone: string;
+      celular: string;
+      email: string;
+      cep: string;
+      rua: string;
+      numero: string;
+      complemento: string;
+      bairro: string;
+      cidade: string;
+      estado: string;
+      hasPortal: boolean;
+      portalStatus: string;
+    };
+    vehicles: ClientVehicleRecord[];
+  } | null>(null);
+  const [updateTokenError, setUpdateTokenError] = useState('');
+  const [updateTokenForm, setUpdateTokenForm] = useState({
+    nomeCliente: '',
+    telefone: '',
+    email: '',
+    cep: '',
+    rua: '',
+    numero: '',
+    complemento: '',
+    bairro: '',
+    cidade: '',
+    estado: '',
+    novaSenha: '',
+    confirmarSenha: '',
+  });
+  const [updateTokenSubmitting, setUpdateTokenSubmitting] = useState(false);
+  const [updateTokenSuccess, setUpdateTokenSuccess] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tok = params.get('update_token');
+    if (tok && /^[a-f0-9]{64}$/.test(tok.trim())) {
+      setUpdateTokenParam(tok.trim());
+      setUpdateTokenLoading(true);
+      fetchClientDataByUpdateToken(tok.trim())
+        .then((res) => {
+          setUpdateTokenData(res);
+          setUpdateTokenForm({
+            nomeCliente: res.cliente.nomeCliente,
+            telefone: res.cliente.celular || res.cliente.telefone,
+            email: res.cliente.email,
+            cep: res.cliente.cep,
+            rua: res.cliente.rua,
+            numero: res.cliente.numero,
+            complemento: res.cliente.complemento,
+            bairro: res.cliente.bairro,
+            cidade: res.cliente.cidade,
+            estado: res.cliente.estado,
+            novaSenha: '',
+            confirmarSenha: '',
+          });
+        })
+        .catch((err) => {
+          setUpdateTokenError(err instanceof Error ? err.message : 'Link inválido ou expirado.');
+        })
+        .finally(() => {
+          setUpdateTokenLoading(false);
+        });
+    }
   }, []);
 
   useEffect(() => {
@@ -1008,6 +1084,239 @@ export function ClientPortalView({
   /* ============================================================================
    * 1 & 2. UNAUTHENTICATED SCREEN (LOGIN / FORGOT PASSWORD / 4-STEP REGISTRATION)
    * ========================================================================== */
+  if (updateTokenParam) {
+    return (
+      <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#F5F6F8] px-4 py-8 text-[#111418]">
+        <div className="w-full max-w-[565px] rounded-2xl border border-[#E3E6EC] bg-white p-6 shadow-xl sm:p-8">
+          <div className="mb-6 flex flex-col items-center text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#111418] p-2 text-white">
+              <User className="h-6 w-6 text-[#E5A95E]" />
+            </div>
+            <h1 className="mt-3 text-lg font-bold text-[#111418]">Atualização Cadastral · Star Studio Car</h1>
+            <p className="mt-1 text-xs text-[#6E7785]">
+              Atualize seus dados pessoais e de endereço com segurança.
+            </p>
+          </div>
+
+          {updateTokenLoading ? (
+            <div className="flex flex-col items-center justify-center py-12 text-xs text-[#6E7785]">
+              <Loader2 className="h-6 w-6 animate-spin text-[#9A5B13]" />
+              <span className="mt-2">Verificando link seguro de atualização...</span>
+            </div>
+          ) : updateTokenError ? (
+            <div className="rounded-xl border border-[#F8C2C2] bg-[#FEE2E2] p-4 text-center text-xs font-semibold text-[#B42318]">
+              <p>{updateTokenError}</p>
+              <a
+                href="/?area=cliente"
+                className="mt-3 inline-flex h-9 items-center justify-center rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white"
+              >
+                Ir para o Portal do Cliente
+              </a>
+            </div>
+          ) : updateTokenSuccess ? (
+            <div className="space-y-4 rounded-xl border border-[#B8E3CB] bg-[#ECFDF3] p-5 text-center text-xs text-[#0E7A46]">
+              <CheckCircle2 className="mx-auto h-8 w-8 text-[#0E7A46]" />
+              <p className="text-sm font-bold">Seus dados foram atualizados com sucesso!</p>
+              <p className="text-[#525B67]">
+                As informações já foram integradas ao sistema do estúdio.
+              </p>
+              <a
+                href="/?area=cliente"
+                className="mt-2 inline-flex h-10 items-center justify-center rounded-lg bg-[#0E7A46] px-5 font-semibold text-white"
+              >
+                Acessar Portal do Cliente
+              </a>
+            </div>
+          ) : updateTokenData ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setUpdateTokenSubmitting(true);
+                try {
+                  await submitClientUpdateViaToken(updateTokenParam, updateTokenForm);
+                  setUpdateTokenSuccess(true);
+                  showToast('Dados atualizados com sucesso!');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Erro ao atualizar dados.', true);
+                } finally {
+                  setUpdateTokenSubmitting(false);
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              <div className="space-y-1">
+                <label className="block font-semibold text-[#111418]">Nome completo *</label>
+                <input
+                  type="text"
+                  required
+                  value={updateTokenForm.nomeCliente}
+                  onChange={(e) => setUpdateTokenForm((p) => ({ ...p, nomeCliente: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">Telefone / WhatsApp *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.telefone}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, telefone: maskPhone(e.target.value) }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">E-mail *</label>
+                  <input
+                    type="email"
+                    required
+                    value={updateTokenForm.email}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, email: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">CEP *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.cep}
+                    onChange={async (e) => {
+                      const m = maskCep(e.target.value);
+                      setUpdateTokenForm((p) => ({ ...p, cep: m }));
+                      if (m.replace(/\D/g, '').length === 8) {
+                        try {
+                          const addr = await lookupCep(m);
+                          setUpdateTokenForm((p) => ({
+                            ...p,
+                            cep: addr.cep,
+                            rua: addr.logradouro || p.rua,
+                            bairro: addr.bairro || p.bairro,
+                            cidade: addr.localidade || p.cidade,
+                            estado: addr.uf || p.estado,
+                          }));
+                        } catch {
+                          // Ignore CEP lookup
+                        }
+                      }
+                    }}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-sm"
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="block font-semibold text-[#111418]">Rua / Logradouro *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.rua}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, rua: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">Número *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.numero}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, numero: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="block font-semibold text-[#111418]">Complemento</label>
+                  <input
+                    type="text"
+                    value={updateTokenForm.complemento}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, complemento: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">Bairro *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.bairro}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, bairro: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">Cidade *</label>
+                  <input
+                    type="text"
+                    required
+                    value={updateTokenForm.cidade}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, cidade: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] px-2.5 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-semibold text-[#111418]">UF *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={2}
+                    value={updateTokenForm.estado}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, estado: e.target.value.toUpperCase() }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2 font-mono text-sm uppercase"
+                  />
+                </div>
+              </div>
+
+              <div className="my-2 border-t border-[#ECEFF3]" />
+              <p className="font-semibold text-[#111418]">Definir nova senha (opcional)</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#6E7785]">Nova senha</label>
+                  <input
+                    type="password"
+                    value={updateTokenForm.novaSenha}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, novaSenha: e.target.value }))}
+                    placeholder="Mín. 6 caracteres"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#6E7785]">Confirmar nova senha</label>
+                  <input
+                    type="password"
+                    value={updateTokenForm.confirmarSenha}
+                    onChange={(e) => setUpdateTokenForm((p) => ({ ...p, confirmarSenha: e.target.value }))}
+                    placeholder="Repita a senha"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={updateTokenSubmitting}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#111418] font-semibold text-white hover:bg-[#232932]"
+                >
+                  {updateTokenSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                  <span>Salvar minhas atualizações</span>
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#F5F6F8] px-4 py-8 text-[#111418]">

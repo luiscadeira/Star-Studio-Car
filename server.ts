@@ -1241,6 +1241,56 @@ async function startServer(): Promise<void> {
     }
   );
 
+  app.get('/api/public/client-update/:token', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const token = String(req.params.token ?? '').trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+      res.status(400).json({ ok: false, error: 'Link de atualização inválido.' });
+      return;
+    }
+    try {
+      const result = starClientPortal.getClientDataByToken(token);
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao carregar dados do link.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/public/client-update/:token',
+    verifySameOriginMutation,
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const token = String(req.params.token ?? '').trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(token)) {
+        res.status(400).json({ ok: false, error: 'Link de atualização inválido.' });
+        return;
+      }
+      try {
+        const out = starClientPortal.verifyAndUpdateViaToken(
+          token,
+          (req.body ?? {}) as Record<string, unknown>
+        );
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível atualizar os dados.',
+        });
+      }
+    }
+  );
+
   // Require authenticated Bearer session for every database endpoint (/api/db/*)
   app.use('/api/db', requireAuth);
 
@@ -3223,6 +3273,46 @@ async function startServer(): Promise<void> {
     requirePerm((p) => p.clientes || p.usuarios),
     (_req: Request, res: Response) => {
       res.json({ ok: true, ...starClientPortal.adminListPortalAccounts() });
+    }
+  );
+
+  app.post(
+    '/api/db/portal-adm/clients/:id/update-link',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.clientes || p.usuarios) && p.criarEditar),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const proto = req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
+        const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
+        const baseUrl = `${proto}://${host}`;
+        res.json(starClientPortal.adminGenerateClientUpdateLink(id, baseUrl));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao gerar link de atualização.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/portal-adm/clients/:id/access',
+    verifySameOriginMutation,
+    requirePerm((p) => (p.clientes || p.usuarios) && p.criarEditar),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        res.json(starClientPortal.adminUpdateClientAccess(id, (req.body ?? {}) as Record<string, unknown>));
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar dados de acesso.',
+        });
+      }
     }
   );
 
