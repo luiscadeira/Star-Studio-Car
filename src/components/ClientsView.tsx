@@ -33,6 +33,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronRight,
+  Edit3,
   Plus,
   Search,
   Send,
@@ -109,6 +110,7 @@ export function ClientsView({
   const [clientDetail, setClientDetail] = useState<DbClientDetail | null>(null);
   const [clientLoading, setClientLoading] = useState(false);
   const [clientError, setClientError] = useState('');
+  const [clientEditMode, setClientEditMode] = useState(false);
 
   // Individual OS detail modal state
   const [selectedOsId, setSelectedOsId] = useState<number | null>(null);
@@ -172,8 +174,9 @@ export function ClientsView({
     void reloadClients();
   }, [reloadClients]);
 
-  const openClient = useCallback(async (idClientes: number) => {
+  const openClient = useCallback(async (idClientes: number, editMode = false) => {
     setSelectedClientId(idClientes);
+    setClientEditMode(editMode);
     setClientLoading(true);
     setClientError('');
     try {
@@ -663,6 +666,17 @@ export function ClientsView({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
+                            {canCreateEdit && (
+                              <button
+                                type="button"
+                                onClick={() => void openClient(client.idClientes, true)}
+                                title="Editar cadastro do cliente"
+                                className="inline-flex items-center gap-1 rounded-md border border-[#D4D9E2] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#111418] hover:border-[#111418] hover:bg-[#F3F5F8]"
+                              >
+                                <Edit3 className="h-3 w-3 text-[#9A5B13]" />
+                                Editar
+                              </button>
+                            )}
                             {canCreateEdit && canUseEditor && (
                               <button
                                 type="button"
@@ -747,9 +761,11 @@ export function ClientsView({
           canViewFinance={canViewFinance}
           canUseEditor={canUseEditor}
           canViewOs={canViewOs}
+          initialEditMode={clientEditMode}
           onClose={() => {
             setSelectedClientId(null);
             setClientDetail(null);
+            setClientEditMode(false);
           }}
           onSelectOs={(idOs) => canViewOs && void openOs(idOs)}
           onSwitchClient={(otherId) => void openClient(otherId)}
@@ -759,6 +775,11 @@ export function ClientsView({
           }}
           onCopyText={onCopyText}
           onDeleteClient={handleDeleteClient}
+          onClientUpdated={(updated) => {
+            setClientDetail(updated);
+            void reloadClients();
+          }}
+          onNotify={onNotify}
         />
       )}
 

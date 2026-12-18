@@ -390,7 +390,8 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
   const [clientPortalMode, setClientPortalMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('area')?.toLowerCase() === 'cliente';
+    const sp = new URLSearchParams(window.location.search);
+    return sp.get('area')?.toLowerCase() === 'cliente' || Boolean(sp.get('update_token'));
   });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [loginStudioName, setLoginStudioName] = useState<string>(
@@ -1284,6 +1285,34 @@ export default function App() {
     return <PublicQuoteView token={publicQuoteToken} />;
   }
 
+  const updateToken = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const raw = new URLSearchParams(window.location.search).get('update_token')?.trim().toLowerCase() ?? '';
+    return /^[a-f0-9]{64}$/.test(raw) ? raw : '';
+  }, []);
+
+  if (updateToken) {
+    return (
+      <ClientPortalView
+        studioNameFallback={settings.studioName || loginStudioName}
+        logoSrc={settings.logoDataUrl || settings.appIconDataUrl}
+        isDark={isDark}
+        onToggleDarkMode={handleToggleDarkMode}
+        allowBackToAdmin
+        onSwitchToAdminLogin={() => {
+          setClientPortalMode(false);
+          if (typeof window !== 'undefined') {
+            const u = new URL(window.location.href);
+            u.searchParams.delete('update_token');
+            u.searchParams.delete('area');
+            window.history.replaceState({}, '', u.toString());
+            window.location.reload();
+          }
+        }}
+      />
+    );
+  }
+
   if (clientPortalMode && !authUser) {
     return (
       <ClientPortalView
@@ -1297,6 +1326,7 @@ export default function App() {
           if (typeof window !== 'undefined' && window.location.search.includes('area=cliente')) {
             const u = new URL(window.location.href);
             u.searchParams.delete('area');
+            u.searchParams.delete('update_token');
             window.history.replaceState({}, '', u.toString());
           }
         }}

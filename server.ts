@@ -1419,6 +1419,57 @@ async function startServer(): Promise<void> {
     }
   );
 
+  app.put(
+    '/api/db/clients/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => p.clientes && p.criarEditar, 'Edição de clientes restrita.'),
+    express.json({ limit: '64kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const rawId = String(req.params.id ?? '');
+      if (!/^\d+$/.test(rawId)) {
+        res.status(400).json({ ok: false, error: 'ID de cliente inválido.' });
+        return;
+      }
+      const idClientes = Number.parseInt(rawId, 10);
+      if (!Number.isSafeInteger(idClientes) || idClientes <= 0) {
+        res.status(400).json({ ok: false, error: 'ID de cliente inválido.' });
+        return;
+      }
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ ok: false, error: 'Dados inválidos para atualização.' });
+        return;
+      }
+      try {
+        const outcome = starDb.updateClient(idClientes, {
+          nomeCliente: typeof body.nomeCliente === 'string' ? body.nomeCliente : '',
+          documento: typeof body.documento === 'string' ? body.documento : undefined,
+          telefone: typeof body.telefone === 'string' ? body.telefone : undefined,
+          celular: typeof body.celular === 'string' ? body.celular : undefined,
+          email: typeof body.email === 'string' ? body.email : undefined,
+          rua: typeof body.rua === 'string' ? body.rua : undefined,
+          numero: typeof body.numero === 'string' ? body.numero : undefined,
+          complemento: typeof body.complemento === 'string' ? body.complemento : undefined,
+          bairro: typeof body.bairro === 'string' ? body.bairro : undefined,
+          cidade: typeof body.cidade === 'string' ? body.cidade : undefined,
+          estado: typeof body.estado === 'string' ? body.estado : undefined,
+          cep: typeof body.cep === 'string' ? body.cep : undefined,
+          observacoes: typeof body.observacoes === 'string' ? body.observacoes : undefined,
+          senha: typeof body.senha === 'string' && body.senha.trim().length > 0 ? body.senha : undefined,
+          statusAcesso: typeof body.statusAcesso === 'string' ? body.statusAcesso : undefined,
+        });
+        res.json({ ok: true, client: outcome.client });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível atualizar o cliente.',
+        });
+      }
+    }
+  );
+
   app.delete(
     '/api/db/clients/:id',
     verifySameOriginMutation,

@@ -114,6 +114,45 @@ export async function createDbClient(
   };
 }
 
+export interface UpdateDbClientInput {
+  nomeCliente: string;
+  documento?: string;
+  telefone?: string;
+  celular?: string;
+  email?: string;
+  rua?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  cep?: string;
+  observacoes?: string;
+  senha?: string;
+  statusAcesso?: string;
+}
+
+export async function updateDbClient(
+  idClientes: number,
+  payload: UpdateDbClientInput
+): Promise<{ client: DbClientDetail }> {
+  const res = await fetch(`/api/db/clients/${encodeURIComponent(String(idClientes))}`, {
+    method: 'PUT',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  notifyIfUnauthorized(res.status);
+  const data = (await res.json()) as {
+    ok: boolean;
+    client?: DbClientDetail;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.client) {
+    throw new Error(data.error || 'Erro ao atualizar dados do cliente.');
+  }
+  return { client: data.client };
+}
+
 export async function deleteDbClient(
   idClientes: number
 ): Promise<{ deletedNumero: number; nextNumber: number }> {

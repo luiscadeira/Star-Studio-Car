@@ -348,10 +348,10 @@ export function AdminClientAreaView({
     loadAccountsTab,
   ]);
 
-  const openClientDossier = async (idClientes: number) => {
+  const openClientDossier = async (idClientes: number, startEditing = false) => {
     setDossierLoading(true);
     setDossierTab('dados');
-    setEditingDossierProfile(false);
+    setEditingDossierProfile(startEditing);
     setEditingAccess(false);
     try {
       const res = await fetchAdmClientDossier(idClientes);
@@ -914,6 +914,17 @@ export function AdminClientAreaView({
                               <Eye className="h-3 w-3" />
                               <span>Ficha</span>
                             </button>
+                            {canCreateEdit && (
+                              <button
+                                type="button"
+                                onClick={() => void openClientDossier(c.idClientes, true)}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-[#D4D9E2] bg-white px-2.5 text-[11px] font-semibold text-[#111418] hover:border-[#111418] hover:bg-[#FAFBFD]"
+                                title="Editar dados cadastrais do cliente"
+                              >
+                                <Edit3 className="h-3 w-3 text-[#9A5B13]" />
+                                <span>Editar</span>
+                              </button>
+                            )}
                             {canCreateEdit && !c.hasPortal && (
                               <button
                                 type="button"

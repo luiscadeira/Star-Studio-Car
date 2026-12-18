@@ -235,8 +235,16 @@ export function ClientPortalView({
     };
   }, []);
 
-  const [updateTokenParam, setUpdateTokenParam] = useState<string | null>(null);
-  const [updateTokenLoading, setUpdateTokenLoading] = useState(false);
+  const [updateTokenParam, setUpdateTokenParam] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const tok = new URLSearchParams(window.location.search).get('update_token')?.trim().toLowerCase();
+    return tok && /^[a-f0-9]{64}$/.test(tok) ? tok : null;
+  });
+  const [updateTokenLoading, setUpdateTokenLoading] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const tok = new URLSearchParams(window.location.search).get('update_token')?.trim().toLowerCase();
+    return Boolean(tok && /^[a-f0-9]{64}$/.test(tok));
+  });
   const [updateTokenData, setUpdateTokenData] = useState<{
     cliente: {
       idClientes: number;
@@ -1070,7 +1078,7 @@ export function ClientPortalView({
 
   const studioTitle = publicInfo.studioName || studioNameFallback || 'STAR STUDIO CAR';
 
-  if (checkingSession) {
+  if (checkingSession && !updateTokenParam) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F5F6F8] text-[#111418]">
         <div className="flex items-center gap-2.5 text-sm font-medium text-[#525B67]">

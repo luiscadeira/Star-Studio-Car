@@ -2637,7 +2637,7 @@ export class StarClientPortal {
       this.logAccessEvent(db, portal.idUsuarioCliente, 'link_atualizacao', 'ADM', 'Link seguro de atualização gerado');
     }
 
-    const link = `${baseUrl ? baseUrl.replace(/\/$/, '') : ''}/?update_token=${rawToken}`;
+    const link = `${baseUrl ? baseUrl.replace(/\/$/, '') : ''}/?area=cliente&update_token=${rawToken}`;
     return { ok: true, token: rawToken, link, expiresAt };
   }
 

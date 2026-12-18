@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import bcrypt from 'bcryptjs';
 import {
   assignSequentialClientNumbers,
   assignSequentialOsNumbers,
@@ -2351,6 +2352,133 @@ export class StarStudioDatabase {
       db.exec('ROLLBACK;');
       throw err;
     }
+  }
+
+  public updateClient(
+    idClientes: number,
+    input: {
+      nomeCliente: string;
+      documento?: string;
+      telefone?: string;
+      celular?: string;
+      email?: string;
+      rua?: string;
+      numero?: string;
+      complemento?: string;
+      bairro?: string;
+      cidade?: string;
+      estado?: string;
+      cep?: string;
+      observacoes?: string;
+      senha?: string;
+      statusAcesso?: string;
+    }
+  ): { ok: boolean; client: DbClientDetail } {
+    const db = this.getDb();
+    const clean = (val: unknown, max: number) =>
+      typeof val === 'string'
+        ? val.replace(/[\r\n\0<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+        : '';
+
+    const existing = db
+      .prepare('SELECT idClientes, numero_cadastro FROM clientes WHERE idClientes = ?')
+      .get(idClientes) as { idClientes: number; numero_cadastro: number } | undefined;
+
+    if (!existing) {
+      throw new Error('Cliente não encontrado.');
+    }
+
+    const nomeCliente = clean(input.nomeCliente, 255);
+    if (nomeCliente.length < 2) {
+      throw new Error('Informe o nome completo do cliente.');
+    }
+
+    const documento = clean(input.documento, 20);
+    const telefone = clean(input.telefone, 20);
+    const celular = clean(input.celular, 20);
+    const email = clean(input.email, 100);
+    const rua = clean(input.rua, 70);
+    const numero = clean(input.numero, 15);
+    const complemento = clean(input.complemento, 100);
+    const bairro = clean(input.bairro, 45);
+    const cidade = clean(input.cidade, 45);
+    const estado = clean(input.estado, 20).toUpperCase();
+    const cep = clean(input.cep, 20);
+    const observacoes = clean(input.observacoes, 600);
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE clientes SET
+          nomeCliente = ?, documento = ?, telefone = ?, celular = ?, email = ?,
+          rua = ?, numero = ?, complemento = ?, bairro = ?, cidade = ?, estado = ?, cep = ?, observacoes = ?
+        WHERE idClientes = ?
+      `).run(
+        nomeCliente,
+        documento,
+        telefone,
+        celular,
+        email,
+        rua,
+        numero,
+        complemento,
+        bairro,
+        cidade,
+        estado,
+        cep,
+        observacoes,
+        idClientes
+      );
+
+      // Keep nome_cliente updated on registered vehicles for consistency
+      db.prepare('UPDATE carros SET nome_cliente = ? WHERE idClientes = ?').run(nomeCliente, idClientes);
+
+      // Check if client has portal access account in usuarios_clientes
+      const portal = db
+        .prepare('SELECT idUsuarioCliente FROM usuarios_clientes WHERE clientes_id = ?')
+        .get(idClientes) as { idUsuarioCliente: number } | undefined;
+
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+      if (email && portal) {
+        const dupEmail = db
+          .prepare('SELECT 1 FROM usuarios_clientes WHERE email = ? AND idUsuarioCliente <> ?')
+          .get(email.toLowerCase(), portal.idUsuarioCliente);
+        if (dupEmail) throw new Error('E-mail já utilizado por outra conta da Área do Cliente.');
+      }
+
+      if (portal) {
+        const status = input.statusAcesso === 'bloqueado' ? 'bloqueado' : 'ativo';
+        if (input.senha && typeof input.senha === 'string' && input.senha.trim().length >= 6) {
+          const senhaHash = bcrypt.hashSync(input.senha.trim(), 10);
+          db.prepare(`
+            UPDATE usuarios_clientes SET email = ?, senha_hash = ?, status = ?, atualizado_em = ?
+            WHERE idUsuarioCliente = ?
+          `).run(email ? email.toLowerCase() : (input.email || ''), senhaHash, status, now, portal.idUsuarioCliente);
+        } else if (email) {
+          db.prepare(`
+            UPDATE usuarios_clientes SET email = ?, status = ?, atualizado_em = ?
+            WHERE idUsuarioCliente = ?
+          `).run(email.toLowerCase(), status, now, portal.idUsuarioCliente);
+        }
+      } else if (input.senha && typeof input.senha === 'string' && input.senha.trim().length >= 6 && email) {
+        const senhaHash = bcrypt.hashSync(input.senha.trim(), 10);
+        const status = input.statusAcesso === 'bloqueado' ? 'bloqueado' : 'ativo';
+        db.prepare(`
+          INSERT INTO usuarios_clientes (clientes_id, email, senha_hash, status, criado_em, atualizado_em)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(idClientes, email.toLowerCase(), senhaHash, status, now, now);
+      }
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+
+    const updated = this.getClientDetail(idClientes);
+    if (!updated) throw new Error('Erro ao carregar cliente atualizado.');
+    return { ok: true, client: updated };
   }
 
   /**
