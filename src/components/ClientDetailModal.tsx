@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { DbClientDetail, StudioSettings } from '../types';
 import {
   buildReturnReminderMessage,
+  buildReviewRequestMessage,
   buildWhatsAppUrl,
   formatBRL,
   formatDateBR,
@@ -189,6 +190,14 @@ export function ClientDetailModal({
         lastOsDate,
         settings
       )
+    : '';
+
+  const reviewText = client
+    ? buildReviewRequestMessage({
+        customerName: client.nomeCliente,
+        vehicleModel: primaryVehicle?.carro || client.veiculoLegado || '',
+        settings,
+      })
     : '';
 
   const handleConfirmDelete = async () => {
@@ -823,6 +832,15 @@ export function ClientDetailModal({
                           >
                             <Send className="h-3.5 w-3.5" />
                             WhatsApp retorno
+                          </a>
+                          <a
+                            href={buildWhatsAppUrl(primaryPhone, reviewText)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-medium text-[#92400E] transition-colors hover:opacity-90"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            Pedir avaliação
                           </a>
                           <button
                             type="button"

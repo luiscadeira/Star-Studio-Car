@@ -394,6 +394,94 @@ export function buildReturnReminderMessage(
   return lines.join('\n');
 }
 
+export const WHATSAPP_STANDARD_TEMPLATES = [
+  { id: 'convite_portal', label: 'Convite de acesso ao portal' },
+  { id: 'confirmacao_agendamento', label: 'Confirmação de agendamento' },
+  { id: 'envio_orcamento', label: 'Envio de orçamento' },
+  { id: 'aprovacao_orcamento', label: 'Aprovação de orçamento' },
+  { id: 'servico_concluido', label: 'Serviço concluído' },
+  { id: 'solicitacao_avaliacao', label: 'Solicitação de avaliação' },
+] as const;
+
+export function buildQuoteApprovedMessage(params: {
+  numeroOrcamento: number;
+  numeroOs?: number | null;
+  customerName: string;
+  vehicleModel: string;
+  plate?: string;
+  valorTotal: number;
+  dataPrevistaIso?: string | null;
+  horaPrevista?: string | null;
+  settings: StudioSettings;
+}): string {
+  const studio = params.settings.studioName.trim() || 'STAR STUDIO CAR';
+  const attendant = params.settings.attendantName.trim() || 'Luis';
+  const firstName = params.customerName.trim().split(/\s+/)[0] || 'Cliente';
+  const orcCode = `ORC-${String(params.numeroOrcamento).padStart(2, '0')}`;
+  const osPart = params.numeroOs ? ` e virou a *OS #${String(params.numeroOs).padStart(2, '0')}*` : '';
+  const veh = [params.vehicleModel.trim() || 'seu veículo', params.plate?.trim()]
+    .filter(Boolean)
+    .join(' · ');
+  const scheduleLine = params.dataPrevistaIso
+    ? `📅 *Previsão:* ${formatDateBR(params.dataPrevistaIso)}${
+        params.horaPrevista ? ` às ${formatTimeBR(params.horaPrevista)}` : ''
+      }`
+    : '';
+
+  const lines = [
+    `Olá, *${firstName}*! 👋`,
+    '',
+    `Seu orçamento *${orcCode}* foi *aprovado* com sucesso${osPart}! ✅`,
+    '',
+    `🚗 *Veículo:* ${veh}`,
+    scheduleLine,
+    `💰 *Valor aprovado:* ${formatBRL(params.valorTotal)}`,
+    '',
+    'Já estamos preparando tudo para cuidar do seu veículo com o padrão de qualidade da casa.',
+  ].filter(Boolean);
+
+  if (params.settings.mapsUrl.trim()) {
+    lines.push('', '📍 *Nossa localização:*', params.settings.mapsUrl.trim());
+  }
+
+  lines.push('', `*${attendant} – ${studio}* 🚗`);
+  return lines.join('\n');
+}
+
+export function buildReviewRequestMessage(params: {
+  customerName: string;
+  vehicleModel?: string;
+  settings: StudioSettings;
+}): string {
+  const studio = params.settings.studioName.trim() || 'STAR STUDIO CAR';
+  const attendant = params.settings.attendantName.trim() || 'Luis';
+  const firstName = params.customerName.trim().split(/\s+/)[0] || 'Cliente';
+  const vehiclePart = params.vehicleModel?.trim() ? ` no seu *${params.vehicleModel.trim()}*` : '';
+  const rawReviewLink = (
+    params.settings.studioGoogleBusiness ||
+    params.settings.mapsUrl ||
+    ''
+  ).trim();
+  const safeReviewLink = /^https?:\/\//i.test(rawReviewLink) ? rawReviewLink : '';
+
+  const lines = [
+    `Olá, *${firstName}*! 👋`,
+    '',
+    `Foi um prazer cuidar do serviço${vehiclePart} aqui na *${studio}*! ✨`,
+    '',
+    'Sua opinião ajuda muito o nosso trabalho. Poderia deixar uma avaliação rápida sobre o atendimento?',
+  ];
+
+  if (safeReviewLink) {
+    lines.push('', '⭐ *Avaliar no Google:*', safeReviewLink);
+  } else {
+    lines.push('', 'Se puder, responda por aqui contando como foi sua experiência!');
+  }
+
+  lines.push('', `Muito obrigado pela confiança!`, '', `*${attendant} – ${studio}* 🚗`);
+  return lines.join('\n');
+}
+
 export function buildWhatsAppUrl(phone: string, message: string): string {
   const digits = phone.replace(/\D/g, '');
   const encoded = encodeURIComponent(message);

@@ -41,6 +41,7 @@ import {
 import {
   buildPortalWhatsAppInviteMessage,
   buildPortalWhatsAppInviteUrl,
+  buildWhatsAppUrl,
 } from '../utils/whatsapp';
 import { OsBeforeAfterGallery } from './OsBeforeAfterGallery';
 import {
@@ -420,8 +421,14 @@ export function AdminClientAreaView({
       if (viaWhatsapp) {
         const msg = `Olá ${dossier.cliente.nomeCliente}, aqui está o link seguro para atualizar seus dados e veículos na STAR STUDIO CAR:\n\n${res.link}\n\n(Válido por 24 horas).`;
         const phone = dossier.cliente.celular || dossier.cliente.telefone || '';
-        const url = `https://wa.me/55${phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
-        window.open(url, '_blank');
+        const url = buildWhatsAppUrl(phone, msg);
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
       } else {
         onCopyText(res.link, 'Link de atualização copiado com sucesso!');
       }

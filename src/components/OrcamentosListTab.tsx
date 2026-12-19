@@ -13,6 +13,7 @@ import {
 import { fetchDbOsDetail } from '../utils/starDbApi';
 import {
   buildPublicQuoteLink,
+  buildQuoteApprovedMessage,
   buildQuoteFollowUpMessage,
   buildWhatsAppUrl,
   formatBRL,
@@ -743,6 +744,32 @@ export function OrcamentosListTab({
                               >
                                 <Send className="h-3 w-3" />
                                 <span>WhatsApp</span>
+                              </a>
+                            )}
+
+                            {orc.status === 'aprovado' && (
+                              <a
+                                href={buildWhatsAppUrl(
+                                  orc.cliente_telefone,
+                                  buildQuoteApprovedMessage({
+                                    numeroOrcamento: orc.numero_orcamento,
+                                    numeroOs: orc.numero_os,
+                                    customerName: orc.cliente_nome,
+                                    vehicleModel: orc.veiculo_modelo,
+                                    plate: orc.veiculo_placa,
+                                    valorTotal: orc.valor_total,
+                                    dataPrevistaIso: orc.data_prevista,
+                                    horaPrevista: orc.hora_prevista,
+                                    settings,
+                                  })
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Confirmar aprovação do orçamento no WhatsApp"
+                                className="inline-flex items-center gap-1 rounded-md border border-[#B7DFC9] bg-[#E7F3EC] px-2 py-1 text-[11px] font-semibold text-[#0E7A46] hover:bg-[#D4ECD9]"
+                              >
+                                <Send className="h-3 w-3" />
+                                <span>Aprovação</span>
                               </a>
                             )}
 

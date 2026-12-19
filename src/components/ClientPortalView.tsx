@@ -3779,7 +3779,8 @@ export function ClientPortalView({
               </div>
 
               <div className="overflow-hidden rounded-lg border border-[#E3E6EC]">
-                <table className="w-full text-left text-xs">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[360px] text-left text-xs">
                   <thead className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-[11px] text-[#6E7785]">
                     <tr>
                       <th className="px-3 py-2">Serviço executado</th>
@@ -3799,6 +3800,7 @@ export function ClientPortalView({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               {selectedOrder.garantia && (

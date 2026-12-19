@@ -1918,7 +1918,7 @@ export class StarClientPortal {
         FROM orcamentos q
         LEFT JOIN os o ON o.idOs = q.os_id
         WHERE q.clientes_id = ?
-           OR (TRIM(COALESCE(q.cliente_email,'')) <> '' AND LOWER(TRIM(q.cliente_email)) = ?)
+           OR ((q.clientes_id IS NULL OR q.clientes_id = 0) AND TRIM(COALESCE(q.cliente_email,'')) <> '' AND LOWER(TRIM(q.cliente_email)) = ?)
         ORDER BY q.numero_orcamento DESC, q.idOrcamento DESC
       `)
       .all(user.clientes_id, user.email) as Array<Record<string, unknown>>;
@@ -1995,9 +1995,10 @@ export class StarClientPortal {
       | undefined;
 
     if (!row) throw new Error('Orçamento não encontrado.');
+    const isUnlinked = !row.clientes_id || Number(row.clientes_id) <= 0;
     const owns =
       Number(row.clientes_id) === user.clientes_id ||
-      (row.cliente_email && row.cliente_email.trim().toLowerCase() === user.email);
+      (isUnlinked && Boolean(row.cliente_email) && row.cliente_email.trim().toLowerCase() === user.email);
     if (!owns) throw new Error('Orçamento não pertence ao seu cadastro.');
 
     if (row.status !== 'pendente') {
@@ -2279,7 +2280,8 @@ export class StarClientPortal {
         SELECT idOrcamento, numero_orcamento, data_emissao, data_validade, veiculo_modelo, veiculo_placa,
                valor_pix, valor_cartao, valor_total, status, numero_os
         FROM orcamentos
-        WHERE clientes_id = ? OR (TRIM(COALESCE(cliente_email,'')) <> '' AND LOWER(TRIM(cliente_email)) = ?)
+        WHERE clientes_id = ?
+           OR ((clientes_id IS NULL OR clientes_id = 0) AND TRIM(COALESCE(cliente_email,'')) <> '' AND LOWER(TRIM(cliente_email)) = ?)
         ORDER BY numero_orcamento DESC
       `)
       .all(idClientes, portalEmail || '__none__') as Array<Record<string, unknown>>;

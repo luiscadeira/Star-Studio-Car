@@ -377,16 +377,47 @@ export class StarStudioDatabase {
 
     const sourceExists = fs.existsSync(this.sourceSqlPath);
     const backupExists = fs.existsSync(this.backupSqlPath);
-    if (!sourceExists && !backupExists) {
-      throw new Error('Arquivo SQL base star_08.12.2026.sql não encontrado.');
-    }
+    const activeSourcePath = backupExists ? this.backupSqlPath : sourceExists ? this.sourceSqlPath : null;
 
-    // 1. Always preserve an untouched backup copy first (before any transformation)
+    // 1. Always preserve an untouched backup copy first when the source SQL is present
     if (!backupExists && sourceExists) {
       fs.copyFileSync(this.sourceSqlPath, this.backupSqlPath);
     }
 
-    const activeSourcePath = backupExists ? this.backupSqlPath : this.sourceSqlPath;
+    // 2. If the original SQL dump is absent, open the existing live SQLite DB (or recover latest snapshot)
+    if (!activeSourcePath) {
+      if (!fs.existsSync(this.sqlitePath)) {
+        const snapshots = fs
+          .readdirSync(this.backupsDir)
+          .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.sqlite'))
+          .sort()
+          .reverse();
+        for (const snap of snapshots) {
+          const snapPath = safeJoin(this.backupsDir, snap);
+          try {
+            const probe = new DatabaseSync(snapPath, { readOnly: true });
+            const okRow = probe.prepare('PRAGMA integrity_check;').get() as
+              | { integrity_check?: string }
+              | undefined;
+            probe.close();
+            if (okRow?.integrity_check === 'ok') {
+              fs.copyFileSync(snapPath, this.sqlitePath);
+              break;
+            }
+          } catch {
+            // Try older snapshot
+          }
+        }
+      }
+      if (!fs.existsSync(this.sqlitePath)) {
+        throw new Error('Banco SQLite e backup base não encontrados em data/.');
+      }
+      this.db = new DatabaseSync(this.sqlitePath);
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.ensureExtendedSchema(this.db, Buffer.alloc(0));
+      return;
+    }
+
     const backupBuf = fs.readFileSync(activeSourcePath);
     const backupSha256 = crypto.createHash('sha256').update(backupBuf).digest('hex');
 
@@ -409,6 +440,14 @@ export class StarStudioDatabase {
       } catch {
         // Rebuild below if meta is corrupted
       }
+    }
+
+    // If a live SQLite DB exists even when metadata artifacts were cleared, keep using live data safely
+    if (fs.existsSync(this.sqlitePath)) {
+      this.db = new DatabaseSync(this.sqlitePath);
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.ensureExtendedSchema(this.db, backupBuf);
+      return;
     }
 
     this.buildFromSqlBuffer(backupBuf, backupSha256, 'star_08.12.2026.sql');
