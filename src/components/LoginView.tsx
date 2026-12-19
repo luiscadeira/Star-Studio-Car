@@ -1,12 +1,17 @@
 import { useState } from 'react';
-import { type AuthUserProfile, loginWithEmailPassword } from '../utils/authApi';
+import {
+  type AuthUserProfile,
+  bootstrapFirstAdmin,
+  loginWithEmailPassword,
+} from '../utils/authApi';
 import { BrandMark } from './BrandMark';
-import { AlertCircle, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun, User } from 'lucide-react';
 
 interface LoginViewProps {
   studioName: string;
   logoSrc?: string;
   isDark: boolean;
+  needsInitialSetup?: boolean;
   onToggleDarkMode: () => void;
   onAuthenticated: (user: AuthUserProfile) => void;
   onOpenClientArea?: () => void;
@@ -17,13 +22,16 @@ export function LoginView({
   studioName,
   logoSrc,
   isDark,
+  needsInitialSetup = false,
   onToggleDarkMode,
   onAuthenticated,
   onOpenClientArea,
   onOpenPublicSite,
 }: LoginViewProps) {
+  const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -31,6 +39,35 @@ export function LoginView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (needsInitialSetup) {
+      if (nome.trim().length < 2) {
+        setError('Informe o nome do administrador (mínimo 2 caracteres).');
+        return;
+      }
+      if (!email.trim() || !email.includes('@')) {
+        setError('Informe um e-mail válido.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('A senha inicial deve ter pelo menos 8 caracteres.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('As senhas não conferem.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const session = await bootstrapFirstAdmin(nome, email, password);
+        onAuthenticated(session.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Erro ao criar administrador inicial.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!email.trim() || !password) {
       setError('Informe seu e-mail e sua senha.');
       return;
@@ -75,11 +112,19 @@ export function LoginView({
               {studioName || 'STAR STUDIO CAR'}
             </h1>
             <p className="mt-1 text-xs text-white/65">
-              Estética Automotiva · Acesso ao sistema
+              {needsInitialSetup
+                ? 'Primeira instalação · Configure o administrador'
+                : 'Estética Automotiva · Acesso ao sistema'}
             </p>
           </div>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-6" noValidate>
+            {needsInitialSetup && (
+              <div className="rounded-lg border border-[#B7DFC9] bg-[#E7F3EC] p-3 text-xs text-[#0E7A46]">
+                Nenhum usuário encontrado neste banco novo. Crie o primeiro administrador para liberar o painel. Este formulário é bloqueado automaticamente após o cadastro.
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -87,6 +132,32 @@ export function LoginView({
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
+              </div>
+            )}
+
+            {needsInitialSetup && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="star-setup-name"
+                  className="block text-xs font-semibold text-[#111418]"
+                >
+                  Nome do administrador
+                </label>
+                <div className="relative">
+                  <User className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6E7785]" />
+                  <input
+                    id="star-setup-name"
+                    name="nome"
+                    type="text"
+                    autoFocus
+                    required
+                    maxLength={80}
+                    value={nome}
+                    onChange={(e) => setNome(e.target.value)}
+                    placeholder="Ex.: Administrador"
+                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-3 pl-9 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
+                  />
+                </div>
               </div>
             )}
 
@@ -104,7 +175,7 @@ export function LoginView({
                   name="email"
                   type="email"
                   autoComplete="email"
-                  autoFocus
+                  autoFocus={!needsInitialSetup}
                   required
                   maxLength={120}
                   value={email}
@@ -120,7 +191,7 @@ export function LoginView({
                 htmlFor="star-login-password"
                 className="block text-xs font-semibold text-[#111418]"
               >
-                Senha
+                {needsInitialSetup ? 'Senha (mín. 8 caracteres)' : 'Senha'}
               </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6E7785]" />
@@ -128,12 +199,12 @@ export function LoginView({
                   id="star-login-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete={needsInitialSetup ? 'new-password' : 'current-password'}
                   required
                   maxLength={128}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Digite sua senha"
+                  placeholder={needsInitialSetup ? 'Crie uma senha forte' : 'Digite sua senha'}
                   className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-10 pl-9 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
                 />
                 <button
@@ -147,12 +218,44 @@ export function LoginView({
               </div>
             </div>
 
+            {needsInitialSetup && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="star-setup-confirm"
+                  className="block text-xs font-semibold text-[#111418]"
+                >
+                  Confirmar senha
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6E7785]" />
+                  <input
+                    id="star-setup-confirm"
+                    name="confirmPassword"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    maxLength={128}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Repita a senha"
+                    className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-3 pl-9 text-sm text-[#111418] outline-none transition-colors focus:border-[#9A5B13] focus:bg-white"
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
               className="mt-1 flex h-10 w-full items-center justify-center rounded-lg bg-[#111418] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#232932] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {submitting ? 'Verificando...' : 'Entrar no sistema'}
+              {submitting
+                ? needsInitialSetup
+                  ? 'Configurando...'
+                  : 'Verificando...'
+                : needsInitialSetup
+                  ? 'Criar administrador e entrar'
+                  : 'Entrar no sistema'}
             </button>
           </form>
 

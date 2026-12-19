@@ -326,7 +326,7 @@ export function DashboardView({
   return (
     <div className="min-w-0 space-y-5">
       {/* Executive Header */}
-      <section className="flex flex-col gap-3.5 rounded-xl border border-[#E3E6EC] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-5">
+      <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <h1 className="truncate font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             {emitente?.nomeFantasia || emitente?.nome || 'STAR STUDIO CAR'}

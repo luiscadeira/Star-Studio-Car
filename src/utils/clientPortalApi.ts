@@ -46,6 +46,7 @@ export interface ClientVehicleRecord {
   placa: string;
   tipo: string;
   bancoCouro: string;
+  status: 'ativo' | 'inativo';
   osCount: number;
   agCount: number;
   dataCadastro: string | null;
@@ -608,6 +609,7 @@ export async function createClientVehicle(payload: {
   placa: string;
   tipo: string;
   bancoCouro: string;
+  status?: 'ativo' | 'inativo';
 }): Promise<{ ok: true; idCarros: number }> {
   return clientReq<{ ok: true; idCarros: number }>('/api/client-portal/vehicles', {
     method: 'POST',
@@ -627,6 +629,7 @@ export async function updateClientVehicle(
     placa: string;
     tipo: string;
     bancoCouro: string;
+    status?: 'ativo' | 'inativo';
   }
 ): Promise<{ ok: true }> {
   return clientReq<{ ok: true }>(`/api/client-portal/vehicles/${idCarros}`, {

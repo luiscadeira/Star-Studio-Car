@@ -24,9 +24,11 @@ import {
   Mail,
   MapPin,
   Menu,
+  MessageCircle,
   Moon,
   Phone,
   Plus,
+  Printer,
   Search,
   ShieldCheck,
   Sun,
@@ -81,8 +83,7 @@ type PortalTab =
   | 'inicio'
   | 'meus-dados'
   | 'meus-veiculos'
-  | 'meus-servicos'
-  | 'historico'
+  | 'servicos-historico'
   | 'orcamentos'
   | 'agendamentos'
   | 'alterar-senha';
@@ -175,6 +176,77 @@ function statusTone(status: string): string {
     return 'border-[#F8C2C2] bg-[#FEE2E2] text-[#B42318]';
   }
   return 'border-[#F2D3A4] bg-[#FEF6EB] text-[#9A5B13]';
+}
+
+function normPlate(p?: string | null): string {
+  return String(p ?? '')
+    .replace(/[^A-Z0-9]/gi, '')
+    .toUpperCase();
+}
+
+function buildWhatsAppUrl(phone: string | undefined, message: string): string | null {
+  const digits = String(phone ?? '').replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const full = digits.length <= 11 ? `55${digits}` : digits;
+  return `https://wa.me/${full}?text=${encodeURIComponent(message)}`;
+}
+
+function isOrderCompleted(status: string): boolean {
+  const s = status.toLowerCase();
+  return (
+    s.includes('finalizado') ||
+    s.includes('conclu') ||
+    s.includes('faturado') ||
+    s.includes('entregue')
+  );
+}
+
+function isOrderCanceled(status: string): boolean {
+  return status.toLowerCase().includes('cancelado');
+}
+
+function getPostServiceCareTips(servicos: Array<{ nome: string }>): Array<{ title: string; tip: string }> {
+  const text = servicos.map((s) => s.nome.toLowerCase()).join(' ');
+  const tips: Array<{ title: string; tip: string }> = [];
+
+  if (text.includes('vitrific') || text.includes('coating') || text.includes('cerâmic') || text.includes('ceramic')) {
+    tips.push({
+      title: 'Vitrificação / Proteção cerâmica',
+      tip: 'Evite molhar o veículo nas primeiras 24h e não utilize produtos químicos fortes ou lavagem em rolo nos primeiros 7 dias (período de cura).',
+    });
+  }
+  if (text.includes('ppf')) {
+    tips.push({
+      title: 'Película PPF',
+      tip: 'Evite direcionar jato de alta pressão diretamente nas bordas da película e faça revisão periódica se notar pequenas bolhas iniciais.',
+    });
+  }
+  if (text.includes('poliment') || text.includes('espelhament') || text.includes('correç')) {
+    tips.push({
+      title: 'Polimento / Correção de pintura',
+      tip: 'Prefira lavagens manuais com shampoo neutro e luva de microfibra para evitar micro-riscos e manter o brilho.',
+    });
+  }
+  if (text.includes('higieniz') || text.includes('couro') || text.includes('banco') || text.includes('ozôn') || text.includes('ozon')) {
+    tips.push({
+      title: 'Higienização / Bancos em couro',
+      tip: 'Mantenha o interior arejado após o atendimento e evite produtos à base de silicone nos bancos em couro.',
+    });
+  }
+  if (text.includes('insulfilm') || text.includes('película') || text.includes('pelicula')) {
+    tips.push({
+      title: 'Película / Insulfilm',
+      tip: 'Evite abrir os vidros pelos primeiros 3 dias para garantir a fixação completa da película.',
+    });
+  }
+  if (tips.length === 0 && (text.includes('lavagem') || text.includes('motor') || text.includes('detalh'))) {
+    tips.push({
+      title: 'Conservação pós-lavagem',
+      tip: 'Para prolongar o acabamento, prefira shampoo automotivo neutro e secagem com pano de microfibra limpo.',
+    });
+  }
+
+  return tips;
 }
 
 export function ClientPortalView({
@@ -440,13 +512,18 @@ export function ClientPortalView({
     placa: '',
     tipo: 'Carro',
     bancoCouro: 'Não',
+    status: 'ativo' as 'ativo' | 'inativo',
   });
   const [savingVehicle, setSavingVehicle] = useState(false);
+  const [vehicleStatusFilter, setVehicleStatusFilter] = useState<'todos' | 'ativo' | 'inativo'>('todos');
+  const [dossierVehicle, setDossierVehicle] = useState<ClientVehicleRecord | null>(null);
 
-  // Service detail modal
+  // Service detail & unified history filters
   const [selectedOrder, setSelectedOrder] = useState<ClientServiceOrderRecord | null>(null);
   const [historySearch, setHistorySearch] = useState('');
   const [historyVehicleFilter, setHistoryVehicleFilter] = useState('todos');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<'todos' | 'em-andamento' | 'concluidos'>('todos');
+  const [historyYearFilter, setHistoryYearFilter] = useState('todos');
 
   // Quote action modal
   const [selectedOrcamento, setSelectedOrcamento] = useState<ClientOrcamentoRecord | null>(null);
@@ -943,6 +1020,7 @@ export function ClientPortalView({
       placa: '',
       tipo: 'Carro',
       bancoCouro: 'Não',
+      status: 'ativo',
     });
     setVehicleModalOpen(true);
   };
@@ -958,8 +1036,34 @@ export function ClientPortalView({
       placa: v.placa,
       tipo: v.tipo || 'Carro',
       bancoCouro: v.bancoCouro || 'Não',
+      status: v.status === 'inativo' ? 'inativo' : 'ativo',
     });
     setVehicleModalOpen(true);
+  };
+
+  const handleToggleVehicleStatus = async (v: ClientVehicleRecord) => {
+    const nextStatus: 'ativo' | 'inativo' = v.status === 'inativo' ? 'ativo' : 'inativo';
+    try {
+      await updateClientVehicle(v.idCarros, {
+        montadora: v.montadora,
+        carro: v.carro,
+        anoFabricacao: v.anoFabricacao,
+        anoModelo: v.anoModelo,
+        cor: v.cor,
+        placa: v.placa,
+        tipo: v.tipo || 'Carro',
+        bancoCouro: v.bancoCouro || 'Não',
+        status: nextStatus,
+      });
+      showToast(
+        nextStatus === 'ativo'
+          ? 'Veículo marcado como ativo (com você).'
+          : 'Veículo marcado como inativo (histórico mantido).'
+      );
+      await loadAllPortalData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar situação do veículo.', true);
+    }
   };
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
@@ -1018,9 +1122,32 @@ export function ClientPortalView({
     }
   };
 
-  const handleOpenScheduleModal = () => {
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => v.status !== 'inativo'),
+    [vehicles]
+  );
+
+  const inactiveVehicles = useMemo(
+    () => vehicles.filter((v) => v.status === 'inativo'),
+    [vehicles]
+  );
+
+  const filteredVehicles = useMemo(() => {
+    if (vehicleStatusFilter === 'ativo') return activeVehicles;
+    if (vehicleStatusFilter === 'inativo') return inactiveVehicles;
+    return vehicles;
+  }, [vehicles, activeVehicles, inactiveVehicles, vehicleStatusFilter]);
+
+  const handleOpenScheduleModal = (preselectedCarId?: number) => {
+    if (activeVehicles.length === 0) {
+      showToast('Você não possui veículos ativos. Reative ou cadastre um veículo para agendar.', true);
+      return;
+    }
+    const chosenCar =
+      (preselectedCarId ? activeVehicles.find((v) => v.idCarros === preselectedCarId) : undefined) ??
+      activeVehicles[0];
     setScheduleForm({
-      carro_id: vehicles[0]?.idCarros ?? 0,
+      carro_id: chosenCar.idCarros,
       servico_id: catalogServices[0]?.idServicos ?? 0,
       data: new Date().toISOString().slice(0, 10),
       horario: '09:00',
@@ -1030,15 +1157,25 @@ export function ClientPortalView({
   };
 
   const handleOpenScheduleForMaintenance = (alert: ClientMaintenanceAlert) => {
-    const matchedCar =
+    const matchedAny =
       (alert.idCarros ? vehicles.find((v) => v.idCarros === alert.idCarros) : undefined) ??
       (alert.placa
-        ? vehicles.find((v) => v.placa.replace(/[^A-Z0-9]/gi, '').toUpperCase() === alert.placa.replace(/[^A-Z0-9]/gi, '').toUpperCase())
-        : undefined) ??
-      vehicles[0];
+        ? vehicles.find((v) => normPlate(v.placa) === normPlate(alert.placa))
+        : undefined);
+
+    if (matchedAny && matchedAny.status === 'inativo') {
+      showToast('Este veículo está marcado como inativo. Reative-o em Meus Veículos para agendar.', true);
+      return;
+    }
+
+    const chosenCar = matchedAny ?? activeVehicles[0];
+    if (!chosenCar) {
+      showToast('Você não possui veículos ativos para solicitar agendamento.', true);
+      return;
+    }
 
     setScheduleForm({
-      carro_id: matchedCar?.idCarros ?? 0,
+      carro_id: chosenCar.idCarros,
       servico_id: catalogServices[0]?.idServicos ?? 0,
       data: new Date().toISOString().slice(0, 10),
       horario: '09:00',
@@ -1086,17 +1223,63 @@ export function ClientPortalView({
     }
   };
 
+  const historyYears = useMemo(() => {
+    const set = new Set<string>();
+    for (const o of orders) {
+      const y = (o.dataInicial || o.dataFinal || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) set.add(y);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [orders]);
+
   const filteredHistoryOrders = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
     return orders.filter((o) => {
       if (historyVehicleFilter !== 'todos' && o.placa !== historyVehicleFilter) return false;
+      if (historyYearFilter !== 'todos') {
+        const y = (o.dataInicial || o.dataFinal || '').slice(0, 4);
+        if (y !== historyYearFilter) return false;
+      }
+      if (historyStatusFilter === 'concluidos' && !isOrderCompleted(o.status)) return false;
+      if (
+        historyStatusFilter === 'em-andamento' &&
+        (isOrderCompleted(o.status) || isOrderCanceled(o.status))
+      ) {
+        return false;
+      }
       if (!q) return true;
       const hay = `${o.numero_os} ${o.veiculo} ${o.placa} ${o.status} ${o.servicos
         .map((s) => s.nome)
         .join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [orders, historySearch, historyVehicleFilter]);
+  }, [orders, historySearch, historyVehicleFilter, historyYearFilter, historyStatusFilter]);
+
+  const historyTotalValue = useMemo(
+    () =>
+      filteredHistoryOrders.reduce(
+        (sum, o) => sum + (Number.isFinite(o.valorTotal) ? o.valorTotal : 0),
+        0
+      ),
+    [filteredHistoryOrders]
+  );
+
+  const dossierOrders = useMemo(() => {
+    if (!dossierVehicle) return [];
+    const targetPlate = normPlate(dossierVehicle.placa);
+    return orders
+      .filter(
+        (o) =>
+          (o.idCarros && o.idCarros === dossierVehicle.idCarros) ||
+          (targetPlate && normPlate(o.placa) === targetPlate)
+      )
+      .sort((a, b) => String(b.dataInicial || '').localeCompare(String(a.dataInicial || '')));
+  }, [dossierVehicle, orders]);
+
+  const dossierTotalValue = useMemo(
+    () => dossierOrders.reduce((sum, o) => sum + (Number.isFinite(o.valorTotal) ? o.valorTotal : 0), 0),
+    [dossierOrders]
+  );
 
   const studioTitle = publicInfo.studioName || studioNameFallback || 'STAR STUDIO CAR';
 
@@ -1117,7 +1300,7 @@ export function ClientPortalView({
   if (updateTokenParam) {
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#F5F6F8] px-4 py-8 text-[#111418]">
-        <div className="w-full max-w-[565px] rounded-2xl border border-[#E3E6EC] bg-white p-6 shadow-xl sm:p-8">
+        <div className="w-full max-w-[565px] rounded-xl border border-[#E3E6EC] bg-white p-6 shadow-xl sm:p-8">
           <div className="mb-6 flex flex-col items-center text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#111418] p-2 text-white">
               <User className="h-6 w-6 text-[#E5A95E]" />
@@ -2484,14 +2667,13 @@ export function ClientPortalView({
   }
 
   /* ============================================================================
-   * 3. AUTHENTICATED CLIENT PANEL (9 EXACT MENU ITEMS)
+   * 3. AUTHENTICATED CLIENT PANEL (UNIFIED NAVIGATION)
    * ========================================================================== */
   const menuItems: Array<{ id: PortalTab; label: string; icon: typeof Home; count?: number }> = [
     { id: 'inicio', label: 'Início', icon: Home },
     { id: 'meus-dados', label: 'Meus Dados', icon: User },
-    { id: 'meus-veiculos', label: 'Meus Veículos', icon: Car, count: vehicles.length },
-    { id: 'meus-servicos', label: 'Meus Serviços', icon: Wrench, count: orders.length },
-    { id: 'historico', label: 'Histórico de Serviços', icon: History },
+    { id: 'meus-veiculos', label: 'Meus Veículos', icon: Car, count: activeVehicles.length },
+    { id: 'servicos-historico', label: 'Serviços & Histórico', icon: Wrench, count: orders.length },
     {
       id: 'orcamentos',
       label: 'Orçamentos',
@@ -2512,7 +2694,8 @@ export function ClientPortalView({
   const activeMenuTitle = menuItems.find((m) => m.id === activeTab)?.label ?? 'Início';
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-clip bg-[#F5F6F8] text-[#111418]">
+    <>
+    <div className={`flex min-h-screen w-full overflow-x-clip bg-[#F5F6F8] text-[#111418] ${dossierVehicle ? 'no-print' : ''}`}>
       {mobileNavOpen && (
         <div
           className="fixed inset-0 z-40 bg-[#111418]/40 lg:hidden"
@@ -2649,8 +2832,13 @@ export function ClientPortalView({
             {settings.allowScheduleRequests && (
               <button
                 type="button"
-                onClick={handleOpenScheduleModal}
-                disabled={vehicles.length === 0}
+                onClick={() => handleOpenScheduleModal()}
+                disabled={activeVehicles.length === 0}
+                title={
+                  activeVehicles.length === 0
+                    ? 'Cadastre ou reative um veículo para solicitar agendamento'
+                    : undefined
+                }
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3 text-xs font-semibold text-white hover:bg-[#232932] disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -2707,17 +2895,22 @@ export function ClientPortalView({
                   className="rounded-xl border border-[#E3E6EC] bg-white p-4 text-left transition-colors hover:border-[#9A5B13]"
                 >
                   <div className="flex items-center justify-between text-xs text-[#6E7785]">
-                    <span>Veículos cadastrados</span>
+                    <span>Veículos ativos</span>
                     <Car className="h-4 w-4 text-[#9A5B13]" />
                   </div>
                   <p className="mt-2 font-mono text-2xl font-bold text-[#111418] tabular-nums">
-                    {dashboard?.summary.totalVeiculos ?? vehicles.length}
+                    {activeVehicles.length}
                   </p>
+                  {inactiveVehicles.length > 0 && (
+                    <p className="mt-0.5 text-[11px] text-[#6E7785]">
+                      {inactiveVehicles.length} inativo{inactiveVehicles.length > 1 ? 's' : ''}
+                    </p>
+                  )}
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setActiveTab('meus-servicos')}
+                  onClick={() => setActiveTab('servicos-historico')}
                   className="rounded-xl border border-[#E3E6EC] bg-white p-4 text-left transition-colors hover:border-[#9A5B13]"
                 >
                   <div className="flex items-center justify-between text-xs text-[#6E7785]">
@@ -2813,7 +3006,7 @@ export function ClientPortalView({
                             </p>
                           </div>
 
-                          {settings.allowScheduleRequests && vehicles.length > 0 && (
+                          {settings.allowScheduleRequests && activeVehicles.length > 0 && (
                             <button
                               type="button"
                               onClick={() => handleOpenScheduleForMaintenance(m)}
@@ -2877,7 +3070,7 @@ export function ClientPortalView({
                     <h3 className="text-sm font-bold text-[#111418]">Últimos serviços realizados</h3>
                     <button
                       type="button"
-                      onClick={() => setActiveTab('historico')}
+                      onClick={() => setActiveTab('servicos-historico')}
                       className="text-xs font-medium text-[#9A5B13] hover:underline"
                     >
                       Histórico completo
@@ -3094,35 +3287,69 @@ export function ClientPortalView({
           {/* 3. MEUS VEÍCULOS */}
           {activeTab === 'meus-veiculos' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6EC] bg-white p-5">
-                <div>
-                  <h2 className="text-base font-bold text-[#111418]">Meus Veículos</h2>
-                  <p className="mt-0.5 text-xs text-[#6E7785]">
-                    Cadastre e mantenha atualizados os veículos vinculados à sua conta.
-                  </p>
+              <div className="rounded-xl border border-[#E3E6EC] bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+                  <div>
+                    <h2 className="text-base font-bold text-[#111418]">Meus Veículos</h2>
+                    <p className="mt-0.5 text-xs text-[#6E7785]">
+                      {activeVehicles.length} ativo{activeVehicles.length === 1 ? '' : 's'} ·{' '}
+                      {inactiveVehicles.length} inativo{inactiveVehicles.length === 1 ? '' : 's'}.
+                      Histórico e fotos permanecem preservados mesmo para veículos inativos.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openNewVehicleModal}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white hover:bg-[#232932]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Adicionar veículo</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={openNewVehicleModal}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white hover:bg-[#232932]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Adicionar veículo</span>
-                </button>
+
+                {vehicles.length > 0 && (
+                  <div className="flex items-center gap-5 border-t border-[#ECEFF3] px-5">
+                    {(
+                      [
+                        { id: 'todos', label: `Todos (${vehicles.length})` },
+                        { id: 'ativo', label: `Ativos (${activeVehicles.length})` },
+                        { id: 'inativo', label: `Inativos (${inactiveVehicles.length})` },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setVehicleStatusFilter(t.id)}
+                        className={`border-b-2 py-2.5 text-xs font-semibold transition-colors ${
+                          vehicleStatusFilter === t.id
+                            ? 'border-[#9A5B13] text-[#111418]'
+                            : 'border-transparent text-[#6E7785] hover:text-[#111418]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {vehicles.length === 0 ? (
+              {filteredVehicles.length === 0 ? (
                 <div className="rounded-xl border border-[#E3E6EC] bg-white p-8 text-center text-xs text-[#6E7785]">
-                  Nenhum veículo cadastrado ainda. Clique em "Adicionar veículo".
+                  {vehicles.length === 0
+                    ? 'Nenhum veículo cadastrado ainda. Clique em "Adicionar veículo".'
+                    : 'Nenhum veículo encontrado para o filtro selecionado.'}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {vehicles.map((v) => {
+                  {filteredVehicles.map((v) => {
                     const hasHistory = v.osCount > 0 || v.agCount > 0;
+                    const isInactive = v.status === 'inativo';
                     return (
                       <div
                         key={v.idCarros}
-                        className="flex flex-col justify-between rounded-xl border border-[#E3E6EC] bg-white p-5"
+                        className={`flex flex-col justify-between rounded-xl border border-[#E3E6EC] bg-white p-5 transition-opacity ${
+                          isInactive ? 'opacity-85' : ''
+                        }`}
                       >
                         <div>
                           <div className="flex items-start justify-between gap-3">
@@ -3137,7 +3364,7 @@ export function ClientPortalView({
                             </span>
                           </div>
 
-                          <dl className="mt-4 grid grid-cols-2 gap-y-2 text-xs text-[#525B67]">
+                          <dl className="mt-4 grid grid-cols-2 gap-y-2.5 text-xs text-[#525B67]">
                             <div>
                               <dt className="text-[11px] text-[#6E7785]">Ano Fab/Mod</dt>
                               <dd className="font-mono font-medium text-[#111418]">
@@ -3156,32 +3383,88 @@ export function ClientPortalView({
                               <dt className="text-[11px] text-[#6E7785]">Banco de couro</dt>
                               <dd className="font-medium text-[#111418]">{v.bancoCouro}</dd>
                             </div>
+                            <div className="col-span-2 border-t border-[#ECEFF3] pt-2">
+                              <dt className="text-[11px] text-[#6E7785]">Situação com o dono</dt>
+                              <dd
+                                className={`font-semibold ${
+                                  isInactive ? 'text-[#6E7785]' : 'text-[#0E7A46]'
+                                }`}
+                              >
+                                {isInactive
+                                  ? 'Inativo (não está mais comigo)'
+                                  : 'Ativo (ainda está comigo)'}
+                              </dd>
+                            </div>
                           </dl>
                         </div>
 
-                        <div className="mt-4 flex items-center justify-end gap-2 border-t border-[#ECEFF3] pt-3">
-                          <button
-                            type="button"
-                            onClick={() => openEditVehicleModal(v)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-medium text-[#111418] hover:bg-[#F0F2F5]"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            <span>Editar</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={hasHistory}
-                            title={
-                              hasHistory
-                                ? 'Veículo possui histórico de OS ou agendamentos e não pode ser excluído'
-                                : 'Excluir veículo'
-                            }
-                            onClick={() => void handleDeleteVehicle(v)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-white px-3 text-xs font-medium text-[#B42318] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-45"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Excluir</span>
-                          </button>
+                        <div className="mt-4 space-y-2 border-t border-[#ECEFF3] pt-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHistoryVehicleFilter(v.placa);
+                                setHistoryStatusFilter('todos');
+                                setHistoryYearFilter('todos');
+                                setHistorySearch('');
+                                setActiveTab('servicos-historico');
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-medium text-[#111418] hover:bg-[#F0F2F5]"
+                            >
+                              <History className="h-3.5 w-3.5 text-[#9A5B13]" />
+                              <span>Ver histórico</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDossierVehicle(v)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-medium text-[#111418] hover:bg-[#F0F2F5]"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-[#525B67]" />
+                              <span>Dossiê PDF</span>
+                            </button>
+                            {settings.allowScheduleRequests && !isInactive && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenScheduleModal(v.idCarros)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#9A5B13] px-3 text-xs font-semibold text-white hover:bg-[#7D490E]"
+                              >
+                                <CalendarClock className="h-3.5 w-3.5" />
+                                <span>Agendar</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleVehicleStatus(v)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-white px-3 text-xs font-medium text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]"
+                            >
+                              <span>{isInactive ? 'Reativar' : 'Marcar inativo'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditVehicleModal(v)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-medium text-[#111418] hover:bg-[#F0F2F5]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              <span>Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={hasHistory}
+                              title={
+                                hasHistory
+                                  ? 'Veículo possui histórico de OS ou agendamentos e não pode ser excluído'
+                                  : 'Excluir veículo'
+                              }
+                              onClick={() => void handleDeleteVehicle(v)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E3E6EC] bg-white px-3 text-xs font-medium text-[#B42318] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Excluir</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -3191,43 +3474,97 @@ export function ClientPortalView({
             </div>
           )}
 
-          {/* 4. MEUS SERVIÇOS & 5. HISTÓRICO DE SERVIÇOS */}
-          {(activeTab === 'meus-servicos' || activeTab === 'historico') && (
+          {/* 4. SERVIÇOS & HISTÓRICO (UNIFICADO) */}
+          {activeTab === 'servicos-historico' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6EC] bg-white p-5">
-                <div>
-                  <h2 className="text-base font-bold text-[#111418]">
-                    {activeTab === 'meus-servicos' ? 'Meus Serviços' : 'Histórico Completo de Serviços'}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[#6E7785]">
-                    Dados carregados diretamente das ordens de serviço da {studioTitle} (somente leitura).
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#6E7785]" />
-                    <input
-                      type="text"
-                      value={historySearch}
-                      onChange={(e) => setHistorySearch(e.target.value)}
-                      placeholder="Buscar serviço, OS ou placa..."
-                      className="h-9 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-3 pl-8 text-xs outline-none focus:border-[#9A5B13] focus:bg-white"
-                    />
+              <div className="rounded-xl border border-[#E3E6EC] bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+                  <div>
+                    <h2 className="text-base font-bold text-[#111418]">Serviços & Histórico</h2>
+                    <p className="mt-0.5 text-xs text-[#6E7785]">
+                      Acompanhe suas ordens de serviço em andamento e todo o histórico realizado na{' '}
+                      {studioTitle}.
+                    </p>
                   </div>
-                  {vehicles.length > 0 && (
-                    <select
-                      value={historyVehicleFilter}
-                      onChange={(e) => setHistoryVehicleFilter(e.target.value)}
-                      className="h-9 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-xs outline-none focus:border-[#9A5B13]"
-                    >
-                      <option value="todos">Todos os veículos</option>
-                      {vehicles.map((v) => (
-                        <option key={v.idCarros} value={v.placa}>
-                          {v.carro} ({v.placa})
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#6E7785]" />
+                      <input
+                        type="text"
+                        value={historySearch}
+                        onChange={(e) => setHistorySearch(e.target.value)}
+                        placeholder="Buscar serviço, OS ou placa..."
+                        className="h-9 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-3 pl-8 text-xs outline-none focus:border-[#9A5B13] focus:bg-white"
+                      />
+                    </div>
+                    {vehicles.length > 0 && (
+                      <select
+                        value={historyVehicleFilter}
+                        onChange={(e) => setHistoryVehicleFilter(e.target.value)}
+                        className="h-9 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-xs outline-none focus:border-[#9A5B13]"
+                      >
+                        <option value="todos">Todos os veículos</option>
+                        {vehicles.map((v) => (
+                          <option key={v.idCarros} value={v.placa}>
+                            {v.carro} ({v.placa}){v.status === 'inativo' ? ' — inativo' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {historyYears.length > 0 && (
+                      <select
+                        value={historyYearFilter}
+                        onChange={(e) => setHistoryYearFilter(e.target.value)}
+                        className="h-9 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-xs outline-none focus:border-[#9A5B13]"
+                      >
+                        <option value="todos">Todos os anos</option>
+                        {historyYears.map((y) => (
+                          <option key={y} value={y}>
+                            {y}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECEFF3] px-5">
+                  <div className="flex items-center gap-5">
+                    {(
+                      [
+                        { id: 'todos', label: 'Todos' },
+                        { id: 'em-andamento', label: 'Em andamento' },
+                        { id: 'concluidos', label: 'Concluídos' },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setHistoryStatusFilter(t.id)}
+                        className={`border-b-2 py-2.5 text-xs font-semibold transition-colors ${
+                          historyStatusFilter === t.id
+                            ? 'border-[#9A5B13] text-[#111418]'
+                            : 'border-transparent text-[#6E7785] hover:text-[#111418]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-4 py-2 text-xs text-[#6E7785]">
+                    <span>
+                      <strong className="font-mono text-[#111418] tabular-nums">
+                        {filteredHistoryOrders.length}
+                      </strong>{' '}
+                      ordem{filteredHistoryOrders.length === 1 ? '' : 'ns'}
+                    </span>
+                    <span>
+                      Total investido:{' '}
+                      <strong className="font-mono text-[#111418] tabular-nums">
+                        {fmtMoney(historyTotalValue)}
+                      </strong>
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -3418,40 +3755,62 @@ export function ClientPortalView({
                               )}
                             </div>
 
-                            {canDecide && (
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedOrcamento(orc);
-                                    setQuoteActionType('recusar');
-                                    setQuoteRejectReason('');
-                                  }}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#F8C2C2] bg-white px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE2E2]"
-                                >
-                                  Recusar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedOrcamento(orc);
-                                    setQuoteActionType('aprovar');
-                                    setQuotePrefDate('');
-                                    setQuotePrefTime('09:00');
-                                  }}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0E7A46] px-3 text-xs font-semibold text-white hover:bg-[#0B6238]"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                  <span>Aprovar orçamento</span>
-                                </button>
-                              </div>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {(() => {
+                                const waQuote = buildWhatsAppUrl(
+                                  publicInfo.whatsapp,
+                                  `Olá! Gostaria de falar sobre o Orçamento Nº ${orc.numero_orcamento}${
+                                    orc.veiculo_placa ? ` (${orc.veiculo_placa})` : ''
+                                  }.`
+                                );
+                                return waQuote ? (
+                                  <a
+                                    href={waQuote}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#B8E3CB] bg-[#ECFDF3] px-3 text-xs font-semibold text-[#0E7A46] hover:bg-[#D1FADF]"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    <span>WhatsApp</span>
+                                  </a>
+                                ) : null;
+                              })()}
 
-                            {orc.numero_os && (
-                              <span className="font-mono text-xs font-semibold text-[#0E7A46]">
-                                Convertido na OS #{orc.numero_os}
-                              </span>
-                            )}
+                              {canDecide && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedOrcamento(orc);
+                                      setQuoteActionType('recusar');
+                                      setQuoteRejectReason('');
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#F8C2C2] bg-white px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE2E2]"
+                                  >
+                                    Recusar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedOrcamento(orc);
+                                      setQuoteActionType('aprovar');
+                                      setQuotePrefDate('');
+                                      setQuotePrefTime('09:00');
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0E7A46] px-3 text-xs font-semibold text-white hover:bg-[#0B6238]"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>Aprovar orçamento</span>
+                                  </button>
+                                </>
+                              )}
+
+                              {orc.numero_os && (
+                                <span className="font-mono text-xs font-semibold text-[#0E7A46]">
+                                  Convertido na OS #{orc.numero_os}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -3475,8 +3834,13 @@ export function ClientPortalView({
                 {settings.allowScheduleRequests && (
                   <button
                     type="button"
-                    onClick={handleOpenScheduleModal}
-                    disabled={vehicles.length === 0}
+                    onClick={() => handleOpenScheduleModal()}
+                    disabled={activeVehicles.length === 0}
+                    title={
+                      activeVehicles.length === 0
+                        ? 'Cadastre ou reative um veículo para solicitar agendamento'
+                        : undefined
+                    }
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white hover:bg-[#232932] disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -3710,6 +4074,27 @@ export function ClientPortalView({
                   <option value="Sim">Sim</option>
                 </select>
               </div>
+              <div className="col-span-2 space-y-1">
+                <label className="block text-xs font-semibold text-[#111418]">
+                  Situação do veículo com o dono
+                </label>
+                <select
+                  value={vehicleForm.status}
+                  onChange={(e) =>
+                    setVehicleForm((p) => ({
+                      ...p,
+                      status: e.target.value === 'inativo' ? 'inativo' : 'ativo',
+                    }))
+                  }
+                  className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm outline-none focus:border-[#9A5B13]"
+                >
+                  <option value="ativo">Ativo — ainda está comigo</option>
+                  <option value="inativo">Inativo — vendido ou não está mais comigo</option>
+                </select>
+                <p className="text-[11px] text-[#6E7785]">
+                  Ao marcar como inativo, todo o histórico de OS e fotos continua preservado.
+                </p>
+              </div>
               <div className="col-span-2 mt-2 flex justify-end gap-2 border-t border-[#ECEFF3] pt-3">
                 <button
                   type="button"
@@ -3803,12 +4188,40 @@ export function ClientPortalView({
                 </div>
               </div>
 
-              {selectedOrder.garantia && (
-                <div>
-                  <p className="font-semibold text-[#111418]">Garantia</p>
-                  <p className="mt-0.5 text-[#525B67]">{selectedOrder.garantia}</p>
-                </div>
-              )}
+              {(() => {
+                const careTips = getPostServiceCareTips(selectedOrder.servicos);
+                if (!selectedOrder.garantia && !selectedOrder.proximaDataManutencao && careTips.length === 0) {
+                  return null;
+                }
+                return (
+                  <div className="space-y-2.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-3.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#111418]">
+                      <ShieldCheck className="h-4 w-4 text-[#0E7A46]" />
+                      <span>Garantia e Cuidados Pós-Serviço</span>
+                    </div>
+                    {selectedOrder.garantia && (
+                      <p className="text-[#525B67]">
+                        <strong className="text-[#111418]">Garantia:</strong> {selectedOrder.garantia}
+                      </p>
+                    )}
+                    {selectedOrder.proximaDataManutencao && (
+                      <p className="rounded-md border border-[#F2D3A4] bg-[#FEF6EB] px-2.5 py-2 text-[#9A5B13]">
+                        Próxima revisão/manutenção recomendada em{' '}
+                        <strong className="font-mono">{fmtDate(selectedOrder.proximaDataManutencao)}</strong>
+                      </p>
+                    )}
+                    {careTips.length > 0 && (
+                      <ul className="space-y-1.5 text-[#525B67]">
+                        {careTips.map((c) => (
+                          <li key={c.title}>
+                            <strong className="text-[#111418]">{c.title}:</strong> {c.tip}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
               {selectedOrder.observacoes && (
                 <div>
                   <p className="font-semibold text-[#111418]">Observações do atendimento</p>
@@ -3825,12 +4238,6 @@ export function ClientPortalView({
                   </p>
                 </div>
               )}
-              {selectedOrder.proximaDataManutencao && (
-                <div className="rounded-lg border border-[#F2D3A4] bg-[#FEF6EB] p-3 text-[#9A5B13]">
-                  Próxima revisão/manutenção recomendada em{' '}
-                  <strong className="font-mono">{fmtDate(selectedOrder.proximaDataManutencao)}</strong>
-                </div>
-              )}
 
               {/* FOTOS DO ANTES E DEPOIS */}
               <OsBeforeAfterGallery
@@ -3839,10 +4246,31 @@ export function ClientPortalView({
                 initialPhotos={selectedOrder.fotos ?? []}
               />
 
-              <div className="flex items-center justify-between border-t border-[#ECEFF3] pt-3">
-                <span className="text-xs text-[#6E7785]">
-                  {selectedOrder.faturado ? 'Pagamento faturado' : 'Acompanhamento de OS'}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECEFF3] pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-[#6E7785]">
+                    {selectedOrder.faturado ? 'Pagamento faturado' : 'Acompanhamento de OS'}
+                  </span>
+                  {(() => {
+                    const waOs = buildWhatsAppUrl(
+                      publicInfo.whatsapp,
+                      `Olá! Gostaria de falar sobre a OS Nº ${selectedOrder.numero_os}${
+                        selectedOrder.placa ? ` (${selectedOrder.placa})` : ''
+                      }.`
+                    );
+                    return waOs ? (
+                      <a
+                        href={waOs}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#B8E3CB] bg-[#ECFDF3] px-3 text-xs font-semibold text-[#0E7A46] hover:bg-[#D1FADF]"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>Falar sobre esta OS</span>
+                      </a>
+                    ) : null;
+                  })()}
+                </div>
                 <span className="font-mono text-base font-bold text-[#111418] tabular-nums">
                   Total: {fmtMoney(selectedOrder.valorTotal)}
                 </span>
@@ -3975,12 +4403,17 @@ export function ClientPortalView({
                   }
                   className="h-10 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-sm outline-none focus:border-[#9A5B13]"
                 >
-                  {vehicles.map((v) => (
+                  {activeVehicles.map((v) => (
                     <option key={v.idCarros} value={v.idCarros}>
                       {[v.montadora, v.carro].filter(Boolean).join(' ')} ({v.placa})
                     </option>
                   ))}
                 </select>
+                {inactiveVehicles.length > 0 && (
+                  <p className="text-[11px] text-[#6E7785]">
+                    Apenas veículos ativos podem ser agendados.
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -4075,5 +4508,159 @@ export function ClientPortalView({
         </div>
       )}
     </div>
+
+      {/* PRINTABLE VEHICLE DOSSIER MODAL (PDF VIA BROWSER PRINT) */}
+      {dossierVehicle && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111418]/50 p-4 print:static print:bg-transparent print:p-0">
+          <div className="print-only-sheet max-h-[90vh] w-full max-w-[780px] overflow-y-auto rounded-xl border border-[#E3E6EC] bg-white shadow-xl print:max-h-none print:overflow-visible print:rounded-none print:border-0 print:shadow-none">
+            <div className="no-print flex items-center justify-between border-b border-[#ECEFF3] px-5 py-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-[#111418]">Dossiê de Cuidados do Veículo</h3>
+                <p className="text-[11px] text-[#6E7785]">
+                  Visualize abaixo ou clique em Imprimir / Salvar PDF para compartilhar.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#111418] px-3 text-xs font-semibold text-white hover:bg-[#232932]"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Imprimir / Salvar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDossierVehicle(null)}
+                  className="rounded-md p-1.5 text-[#6E7785] hover:bg-[#F2F4F7]"
+                  aria-label="Fechar dossiê"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-5 p-6 text-xs text-[#111418]">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E3E6EC] pb-4">
+                <div>
+                  <p className="text-[11px] font-semibold text-[#9A5B13] uppercase">
+                    Histórico de Estética Automotiva
+                  </p>
+                  <h2 className="mt-0.5 text-xl font-bold text-[#111418]">{studioTitle}</h2>
+                  <p className="mt-0.5 text-xs text-[#6E7785]">
+                    Emitido em {new Date().toLocaleDateString('pt-BR')} · Cliente:{' '}
+                    {user.nomeCliente}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-[11px] text-[#6E7785]">Placa</p>
+                  <p className="font-mono text-lg font-bold text-[#111418]">
+                    {dossierVehicle.placa}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-4 sm:grid-cols-4">
+                <div>
+                  <span className="text-[11px] text-[#6E7785]">Veículo</span>
+                  <p className="font-semibold text-[#111418]">
+                    {[dossierVehicle.montadora, dossierVehicle.carro].filter(Boolean).join(' ')}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[11px] text-[#6E7785]">Ano Fab/Mod</span>
+                  <p className="font-mono font-semibold text-[#111418]">
+                    {[dossierVehicle.anoFabricacao, dossierVehicle.anoModelo]
+                      .filter(Boolean)
+                      .join('/') || '—'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[11px] text-[#6E7785]">Cor</span>
+                  <p className="font-semibold text-[#111418]">{dossierVehicle.cor || '—'}</p>
+                </div>
+                <div>
+                  <span className="text-[11px] text-[#6E7785]">Situação</span>
+                  <p className="font-semibold text-[#111418]">
+                    {dossierVehicle.status === 'inativo' ? 'Inativo' : 'Ativo'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-lg border border-[#E3E6EC] p-3">
+                  <span className="text-[11px] text-[#6E7785]">Ordens de Serviço registradas</span>
+                  <p className="mt-1 font-mono text-xl font-bold text-[#111418] tabular-nums">
+                    {dossierOrders.length}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#E3E6EC] p-3">
+                  <span className="text-[11px] text-[#6E7785]">Total investido em cuidados</span>
+                  <p className="mt-1 font-mono text-xl font-bold text-[#111418] tabular-nums">
+                    {fmtMoney(dossierTotalValue)}
+                  </p>
+                </div>
+              </div>
+
+              {dossierOrders.length === 0 ? (
+                <p className="rounded-lg border border-[#E3E6EC] p-4 text-center text-xs text-[#6E7785]">
+                  Nenhuma ordem de serviço registrada para este veículo até o momento.
+                </p>
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-[#E3E6EC]">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-[10.5px] font-semibold text-[#6E7785] uppercase">
+                      <tr>
+                        <th className="px-3 py-2">OS</th>
+                        <th className="px-3 py-2">Data</th>
+                        <th className="px-3 py-2">Serviços realizados</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2 text-right">Valor</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#ECEFF3]">
+                      {dossierOrders.map((os) => (
+                        <tr key={os.idOs}>
+                          <td className="px-3 py-2 font-mono font-semibold text-[#111418]">
+                            #{os.numero_os}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[#525B67]">
+                            {fmtDate(os.dataInicial)}
+                          </td>
+                          <td className="px-3 py-2 text-[#111418]">
+                            <div>
+                              {os.servicos.map((s) => s.nome).join(', ') || 'Serviço executado'}
+                            </div>
+                            {os.garantia && (
+                              <div className="mt-0.5 text-[10.5px] text-[#6E7785]">
+                                Garantia: {os.garantia}
+                              </div>
+                            )}
+                            {os.proximaDataManutencao && (
+                              <div className="mt-0.5 text-[10.5px] text-[#9A5B13]">
+                                Próx. manutenção: {fmtDate(os.proximaDataManutencao)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-[#525B67]">{os.status}</td>
+                          <td className="px-3 py-2 text-right font-mono font-semibold text-[#111418] tabular-nums">
+                            {fmtMoney(os.valorTotal)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <p className="border-t border-[#ECEFF3] pt-3 text-[10.5px] text-[#6E7785]">
+                Documento emitido pela Área do Cliente · {studioTitle}. Valores e serviços refletem
+                as ordens de serviço registradas no sistema.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

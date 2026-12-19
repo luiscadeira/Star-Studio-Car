@@ -478,7 +478,7 @@ export function ClientsView({
             <div className="overflow-x-auto">
               <table className="w-full min-w-[960px] border-collapse text-left text-sm">
                 <thead>
-                  <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#6E7785]">
+                  <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                     <th className="w-[88px] px-4 py-3 font-medium">
                       <button
                         type="button"

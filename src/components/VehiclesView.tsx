@@ -290,7 +290,7 @@ export function VehiclesView({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Veículos
@@ -404,7 +404,7 @@ export function VehiclesView({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-[11px] text-[#6E7785]">
+              <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                 <th className="px-3.5 py-2.5 font-medium">
                   <button
                     type="button"

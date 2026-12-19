@@ -357,7 +357,7 @@ export function FinanceView({
             <div className="max-h-[260px] overflow-x-auto overflow-y-auto">
               <table className="w-full min-w-[440px] border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-[#6E7785]">
+                  <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                     <th className="px-5 py-2.5 font-medium sm:px-6">Serviço</th>
                     <th className="px-3 py-2.5 text-right font-medium">Qtd.</th>
                     <th className="px-5 py-2.5 text-right font-medium sm:px-6">Total</th>
@@ -512,7 +512,7 @@ export function FinanceView({
           <div className="overflow-x-auto">
             <table className="w-full min-w-[600px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-xs font-medium text-[#6E7785]">
+                <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                   <th className="px-5 py-2.5 font-medium sm:px-6">Data</th>
                   <th className="px-4 py-2.5 font-medium">Descrição</th>
                   <th className="px-4 py-2.5 font-medium">Categoria</th>

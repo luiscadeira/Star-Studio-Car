@@ -379,7 +379,7 @@ export class StarStudioModules {
         FROM os o
         INNER JOIN clientes c ON c.idClientes = o.clientes_id
         LEFT JOIN carros car ON car.idCarros = o.idCarros AND o.idCarros > 0
-        WHERE o.proxima_data_manutencao IS NOT NULL AND o.proxima_data_manutencao <> ''
+        WHERE o.proxima_data_manutencao IS NOT NULL AND o.proxima_data_manutencao <> '' AND CAST(SUBSTR(o.proxima_data_manutencao, 1, 4) AS INTEGER) >= 2000
         ORDER BY o.proxima_data_manutencao DESC, o.numero_os DESC
         LIMIT 6
       `)
@@ -485,7 +485,11 @@ export class StarStudioModules {
 
     for (const r of crmRaw) {
       const lastDate = r.dataInicial ? String(r.dataInicial) : '';
-      const nextMaint = r.proxima_data_manutencao ? String(r.proxima_data_manutencao) : null;
+      const rawNextMaint = r.proxima_data_manutencao ? String(r.proxima_data_manutencao) : '';
+      const nextMaint =
+        /^\d{4}-\d{2}-\d{2}/.test(rawNextMaint) && Number(rawNextMaint.slice(0, 4)) >= 2000
+          ? rawNextMaint
+          : null;
       const daysSinceLast = lastDate ? Math.max(0, -(diffDaysFromToday(lastDate) ?? 0)) : 0;
       const daysToMaint = nextMaint ? diffDaysFromToday(nextMaint) : null;
 
@@ -1978,6 +1982,13 @@ export class StarStudioModules {
     const dataInicial = safeDate(input.dataInicial) || today;
     const dataFinal = safeDate(input.dataFinal);
     const proximaManut = safeDate(input.proxima_data_manutencao);
+    if (proximaManut) {
+      const currentYear = new Date().getFullYear();
+      const maintYear = Number(proximaManut.slice(0, 4));
+      if (!Number.isFinite(maintYear) || maintYear < currentYear) {
+        throw new Error(`A data da próxima manutenção não pode ser anterior ao ano atual (${currentYear}).`);
+      }
+    }
     const allowedStatus = new Set([
       'Orçamento',
       'Aberto',

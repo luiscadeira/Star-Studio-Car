@@ -670,7 +670,7 @@ export function StudioSettingsView({
         : 'Modo claro ativado';
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">

@@ -504,8 +504,8 @@ export function AdminSiteCmsView({
 
   return (
     <div className="w-full max-w-full space-y-4 overflow-x-clip sm:space-y-5">
-      {/* Top CMS Status Bar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-[#E3E6EC] bg-white px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-4">
+      {/* Top CMS Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-2.5">
             <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">

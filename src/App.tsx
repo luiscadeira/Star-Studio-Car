@@ -434,20 +434,30 @@ export default function App() {
   const [loginStudioName, setLoginStudioName] = useState<string>(
     () => settings.studioName || 'STAR STUDIO CAR'
   );
+  const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [gestaoMenuOpen, setGestaoMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const gestaoMenuRef = useRef<HTMLDivElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   useEffect(() => {
-    if (!userMenuOpen) return;
+    if (!userMenuOpen && !gestaoMenuOpen) return;
     const handlePointerDown = (ev: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(ev.target as Node)) {
+      const target = ev.target as Node;
+      if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(target)) {
         setUserMenuOpen(false);
+      }
+      if (gestaoMenuOpen && gestaoMenuRef.current && !gestaoMenuRef.current.contains(target)) {
+        setGestaoMenuOpen(false);
       }
     };
     const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setUserMenuOpen(false);
+      if (ev.key === 'Escape') {
+        setUserMenuOpen(false);
+        setGestaoMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -455,7 +465,7 @@ export default function App() {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [userMenuOpen]);
+  }, [userMenuOpen, gestaoMenuOpen]);
   const [appIconVersion, setAppIconVersion] = useState<number>(0);
   const [appIconSyncedOnServer, setAppIconSyncedOnServer] = useState<boolean>(false);
   const [dbCounts, setDbCounts] = useState<DbDashboardData['counts'] | null>(null);
@@ -486,7 +496,9 @@ export default function App() {
     let active = true;
     fetchAuthBranding()
       .then((b) => {
-        if (active && b?.studioName) setLoginStudioName(b.studioName);
+        if (!active || !b) return;
+        if (b.studioName) setLoginStudioName(b.studioName);
+        setNeedsInitialSetup(b.userCount === 0);
       })
       .catch(() => {
         // Keep local studio name
@@ -1414,20 +1426,14 @@ export default function App() {
   interface NavItem {
     id: ActiveView;
     label: string;
+    shortLabel?: string;
     icon: typeof Home;
     count?: number;
+    pendingCount?: number;
   }
 
   const allOperationalNavItems: NavItem[] = [
     { id: 'inicio', label: 'Início', icon: Home },
-    {
-      id: 'clientes',
-      label: 'Clientes',
-      icon: Users,
-      count: dbCounts ? dbCounts.clientes : uniqueClientCount,
-    },
-    { id: 'veiculos', label: 'Veículos', icon: Car, count: dbCounts?.veiculos },
-    { id: 'produtos', label: 'Produtos', icon: Package, count: dbCounts?.produtos },
     {
       id: 'agendamentos',
       label: 'Agendamentos',
@@ -1437,21 +1443,31 @@ export default function App() {
     {
       id: 'os',
       label: 'Ordens de Serviço',
+      shortLabel: 'OS',
       icon: ClipboardList,
       count: dbCounts?.osTotal,
-    },
-    {
-      id: 'lancamentos',
-      label: 'Lançamentos',
-      icon: Receipt,
-      count: dbCounts?.lancamentos,
     },
     {
       id: 'editor',
       label: 'Orçamento',
       icon: ClipboardCheck,
       count: dbCounts?.orcamentosPendentes ?? dbCounts?.orcamentos,
+      pendingCount: dbCounts?.orcamentosPendentes,
     },
+    {
+      id: 'clientes',
+      label: 'Clientes',
+      icon: Users,
+      count: dbCounts ? dbCounts.clientes : uniqueClientCount,
+    },
+    { id: 'veiculos', label: 'Veículos', icon: Car, count: dbCounts?.veiculos },
+    {
+      id: 'lancamentos',
+      label: 'Lançamentos',
+      icon: Receipt,
+      count: dbCounts?.lancamentos,
+    },
+    { id: 'produtos', label: 'Produtos', icon: Package, count: dbCounts?.produtos },
     {
       id: 'servicos',
       label: 'Serviços',
@@ -1466,13 +1482,15 @@ export default function App() {
   const allAdminTopNavItems: NavItem[] = [
     { id: 'relatorios', label: 'Relatórios', icon: FileText },
     { id: 'area-cliente', label: 'Área do Cliente', icon: UserCheck },
-    { id: 'site-cms', label: 'Site', icon: Globe },
+    { id: 'site-cms', label: 'Site Institucional', icon: Globe },
     { id: 'configuracoes', label: 'Configurações', icon: Settings },
     { id: 'usuarios', label: 'Usuários', icon: Shield },
   ];
   const utilityNavItems = allAdminTopNavItems.filter(
     (item) => !authUser || canAccessView(authUser, item.id)
   );
+  const isGestaoActive = utilityNavItems.some((item) => item.id === activeView);
+  const activeGestaoItem = utilityNavItems.find((item) => item.id === activeView);
 
   const handleSelectNav = (id: ActiveView) => {
     if (authUser && !canAccessView(authUser, id)) {
@@ -1481,6 +1499,8 @@ export default function App() {
     }
     setActiveView(id);
     setMobileMenuOpen(false);
+    setGestaoMenuOpen(false);
+    setUserMenuOpen(false);
   };
 
   const publicQuoteToken = useMemo(() => {
@@ -1563,10 +1583,12 @@ export default function App() {
           studioName={settings.studioName || loginStudioName}
           logoSrc={settings.logoDataUrl || settings.appIconDataUrl}
           isDark={isDark}
+          needsInitialSetup={needsInitialSetup}
           onToggleDarkMode={handleToggleDarkMode}
           onOpenClientArea={() => setClientPortalMode(true)}
           onOpenPublicSite={() => setAdminLoginMode(false)}
           onAuthenticated={(user) => {
+            setNeedsInitialSetup(false);
             setAuthUser(user);
             const targetView =
               requestedUrlView && canAccessView(user, requestedUrlView)
@@ -1781,9 +1803,9 @@ export default function App() {
 
         {/* Main Workspace Area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Sticky Top Bar: Brand + Actions + Horizontal Navigation Strip */}
+          {/* Sticky Top Bar: Brand + Global Actions + Clean Operational Strip */}
           <header className="sticky top-0 z-30 border-b border-[#E3E6EC] bg-white/95 backdrop-blur-xs">
-            <div className="mx-auto flex h-14 max-w-[1320px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+            <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
               <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                 <button
                   type="button"
@@ -1809,50 +1831,21 @@ export default function App() {
                   </span>
                 </button>
 
-                {/* Tablet / Mobile breadcrumb (desktop uses active nav highlight) */}
+                {/* Tablet / Mobile breadcrumb (desktop highlights active item) */}
                 <span className="hidden text-[#CBD2DC] sm:inline lg:hidden" aria-hidden="true">
                   /
                 </span>
                 <span className="hidden truncate whitespace-nowrap text-sm font-medium text-[#525B67] sm:inline lg:hidden">
                   {VIEW_TITLES[activeView]}
                 </span>
-
-                {/* Desktop Management Menus next to Brand Logo */}
-                {utilityNavItems.length > 0 && (
+                {activeGestaoItem && (
                   <>
-                    <span
-                      className="mx-1 hidden h-5 w-px shrink-0 bg-[#E3E6EC] lg:block"
-                      aria-hidden="true"
-                    />
-                    <nav
-                      aria-label="Menus administrativos"
-                      className="hidden min-w-0 items-center gap-0.5 overflow-x-auto lg:flex"
-                    >
-                      {utilityNavItems.map((item) => {
-                        const Icon = item.icon;
-                        const isActive = activeView === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            title={item.id === 'site-cms' ? 'Gerenciador do Site' : item.label}
-                            onClick={() => handleSelectNav(item.id)}
-                            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                              isActive
-                                ? 'bg-[#F2F4F7] font-semibold text-[#111418]'
-                                : 'text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]'
-                            }`}
-                          >
-                            <Icon
-                              className={`h-3.5 w-3.5 shrink-0 ${
-                                isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
-                              }`}
-                            />
-                            <span>{item.label}</span>
-                          </button>
-                        );
-                      })}
-                    </nav>
+                    <span className="hidden text-[#CBD2DC] lg:inline" aria-hidden="true">
+                      /
+                    </span>
+                    <span className="hidden truncate whitespace-nowrap text-xs font-semibold text-[#9A5B13] lg:inline">
+                      {activeGestaoItem.label}
+                    </span>
                   </>
                 )}
               </div>
@@ -1863,22 +1856,26 @@ export default function App() {
                   onClick={() => setQuickSearchOpen(true)}
                   title="Busca rápida (Ctrl+K)"
                   aria-label="Busca rápida"
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#F0F2F5] hover:text-[#111418]"
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#525B67] transition-colors hover:bg-[#F0F2F5] hover:text-[#111418] lg:min-w-[200px] lg:justify-between lg:px-3"
                 >
-                  <Search className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Buscar</span>
-                  <kbd className="hidden rounded border border-[#DCE0E6] bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-[#6E7785] xl:inline">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Search className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Buscar</span>
+                    <span className="hidden text-[#8A94A3] lg:inline">clientes, OS...</span>
+                  </span>
+                  <kbd className="hidden rounded border border-[#DCE0E6] bg-white px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#6E7785] lg:inline">
                     Ctrl+K
                   </kbd>
                 </button>
 
+                {/* Mobile/tablet theme toggle (on desktop it lives inside the account dropdown) */}
                 <button
                   type="button"
                   onClick={handleToggleDarkMode}
                   title={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
                   aria-label={isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}
                   aria-pressed={isDark}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-white text-[#525B67] transition-colors hover:bg-[#F5F6F8] hover:text-[#111418]"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-white text-[#525B67] transition-colors hover:bg-[#F5F6F8] hover:text-[#111418] lg:hidden"
                 >
                   {isDark ? (
                     <Sun className="h-4 w-4 text-[#E5A95E]" />
@@ -1907,14 +1904,81 @@ export default function App() {
                   </button>
                 )}
 
+                {/* Consolidated Desktop Management Dropdown */}
+                {utilityNavItems.length > 0 && (
+                  <div ref={gestaoMenuRef} className="relative hidden lg:block">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGestaoMenuOpen((prev) => !prev);
+                        setUserMenuOpen(false);
+                      }}
+                      aria-expanded={gestaoMenuOpen}
+                      aria-haspopup="menu"
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                        isGestaoActive
+                          ? 'border-[#E6C79C] bg-[#FBF4EB] font-semibold text-[#9A5B13]'
+                          : 'border-[#E3E6EC] bg-[#FAFBFD] text-[#111418] hover:bg-[#F0F2F5]'
+                      }`}
+                    >
+                      <Settings
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isGestaoActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+                        }`}
+                      />
+                      <span>Gestão</span>
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6E7785]" />
+                    </button>
+
+                    {gestaoMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Menus administrativos"
+                        className="absolute right-0 mt-1.5 w-56 rounded-xl border border-[#E3E6EC] bg-white p-1.5 shadow-lg"
+                      >
+                        <p className="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold tracking-wider text-[#6E7785] uppercase">
+                          Administração
+                        </p>
+                        {utilityNavItems.map((item) => {
+                          const Icon = item.icon;
+                          const isActive = activeView === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleSelectNav(item.id)}
+                              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                                isActive
+                                  ? 'bg-[#FBF4EB] font-semibold text-[#9A5B13]'
+                                  : 'font-medium text-[#111418] hover:bg-[#F5F6F8]'
+                              }`}
+                            >
+                              <Icon
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+                                }`}
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Compact Desktop Account Dropdown */}
                 <div ref={userMenuRef} className="relative hidden lg:block">
                   <button
                     type="button"
-                    onClick={() => setUserMenuOpen((prev) => !prev)}
+                    onClick={() => {
+                      setUserMenuOpen((prev) => !prev);
+                      setGestaoMenuOpen(false);
+                    }}
                     aria-expanded={userMenuOpen}
                     aria-haspopup="menu"
-                    className="inline-flex h-9 max-w-[190px] items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
+                    className="inline-flex h-9 max-w-[170px] items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-2.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F0F2F5]"
                   >
                     <span className="truncate">{authUser.nome.split(' ')[0]}</span>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6E7785]" />
@@ -1945,6 +2009,22 @@ export default function App() {
                         >
                           <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#9A5B13]" />
                           <span>Minha conta e senha</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleToggleDarkMode();
+                            setUserMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]"
+                        >
+                          {isDark ? (
+                            <Sun className="h-3.5 w-3.5 shrink-0 text-[#E5A95E]" />
+                          ) : (
+                            <Moon className="h-3.5 w-3.5 shrink-0 text-[#6E7785]" />
+                          )}
+                          <span>{isDark ? 'Mudar para modo claro' : 'Mudar para modo noturno'}</span>
                         </button>
                         {/^https?:\/\//i.test(settings.mapsUrl.trim()) && (
                           <a
@@ -1980,50 +2060,59 @@ export default function App() {
               </div>
             </div>
 
-            {/* Desktop Operational Module Navigation Bar */}
+            {/* Clean Desktop Operational Navigation Bar (no historical totals) */}
             <nav
               aria-label="Navegação operacional"
               className="hidden border-t border-[#ECEFF3] bg-white lg:block"
             >
-              <div className="mx-auto flex max-w-[1320px] items-center gap-1 overflow-x-auto px-6 lg:px-8">
-                {primaryNavItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive =
-                    activeView === item.id ||
-                    (item.id === 'agendamentos' && activeView === 'agenda') ||
-                    (item.id === 'lancamentos' && activeView === 'financeiro');
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.label}
-                      onClick={() => handleSelectNav(item.id)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                        isActive
-                          ? 'border-[#9A5B13] font-semibold text-[#111418]'
-                          : 'border-transparent text-[#525B67] hover:border-[#D4D9E2] hover:text-[#111418]'
-                      }`}
-                    >
-                      <Icon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+              <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-6 lg:px-8">
+                <div className="flex min-w-0 items-center gap-1">
+                  {primaryNavItems.map((item) => {
+                    const Icon = item.icon;
+                    const isActive =
+                      activeView === item.id ||
+                      (item.id === 'agendamentos' && activeView === 'agenda') ||
+                      (item.id === 'lancamentos' && activeView === 'financeiro');
+                    const pending =
+                      typeof item.pendingCount === 'number' && item.pendingCount > 0
+                        ? item.pendingCount
+                        : null;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        onClick={() => handleSelectNav(item.id)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-xs whitespace-nowrap transition-colors xl:px-3 xl:text-[13px] ${
+                          isActive
+                            ? 'border-[#9A5B13] font-semibold text-[#111418]'
+                            : 'border-transparent font-medium text-[#525B67] hover:border-[#D4D9E2] hover:text-[#111418]'
                         }`}
-                      />
-                      <span>{item.label}</span>
-                      {item.count !== undefined && (
-                        <span className="ml-0.5 hidden font-mono text-[11px] text-[#6E7785] tabular-nums xl:inline">
-                          {item.count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                      >
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isActive ? 'text-[#9A5B13]' : 'text-[#6E7785]'
+                          }`}
+                        />
+                        <span>{item.shortLabel || item.label}</span>
+                        {pending !== null && (
+                          <span
+                            title={`${pending} pendente(s)`}
+                            className="ml-0.5 rounded bg-[#FBF4EB] px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-[#9A5B13] tabular-nums"
+                          >
+                            {pending}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </nav>
           </header>
 
           {/* Content Viewport */}
-          <main className="mx-auto w-full min-w-0 max-w-[1320px] flex-1 px-3 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:px-8">
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-3 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:px-8">
             {activeView === 'inicio' && canAccessView(authUser, 'inicio') && (
               <DashboardView
                 permissions={userPerms ?? undefined}

@@ -468,7 +468,7 @@ export function ServiceOrdersView({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Ordens de Serviço
@@ -617,7 +617,7 @@ export function ServiceOrdersView({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-[11px] text-[#6E7785]">
+              <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                 <th className="px-3.5 py-2.5 font-medium">
                   <button
                     type="button"
@@ -1328,6 +1328,7 @@ export function ServiceOrdersView({
                   </label>
                   <input
                     type="date"
+                    min={`${new Date().getFullYear()}-01-01`}
                     value={proximaManut}
                     onChange={(e) => setProximaManut(e.target.value)}
                     className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"

@@ -699,7 +699,7 @@ export function AdminClientAreaView({
   return (
     <div className="space-y-5">
       {/* Header + Portal Link Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6EC] bg-white p-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Área do Cliente
@@ -713,7 +713,7 @@ export function AdminClientAreaView({
           <button
             type="button"
             onClick={() => onCopyText(portalUrl, 'Link da Área do Cliente copiado!')}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] px-3 text-xs font-semibold text-[#111418] hover:bg-[#F0F2F5]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#F5F6F8]"
           >
             <Copy className="h-3.5 w-3.5 text-[#9A5B13]" />
             <span>Copiar link do portal</span>
@@ -722,7 +722,7 @@ export function AdminClientAreaView({
             href={portalUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3 text-xs font-semibold text-white hover:bg-[#232932]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932]"
           >
             <span>Abrir Portal</span>
             <ExternalLink className="h-3.5 w-3.5" />
@@ -730,8 +730,8 @@ export function AdminClientAreaView({
         </div>
       </div>
 
-      {/* 7 Submenus Tabs */}
-      <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#E3E6EC] bg-white p-2">
+      {/* 7 Submenus Tabs (unified underline tab bar) */}
+      <div className="flex gap-1 overflow-x-auto border-b border-[#E3E6EC]" role="tablist">
         {submenus.map((item) => {
           const Icon = item.icon;
           const active = submenu === item.id;
@@ -739,14 +739,16 @@ export function AdminClientAreaView({
             <button
               key={item.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setSubmenu(item.id)}
-              className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs whitespace-nowrap transition-colors sm:text-[13px] ${
                 active
-                  ? 'bg-[#111418] text-white'
-                  : 'text-[#525B67] hover:bg-[#F5F6F8] hover:text-[#111418]'
+                  ? 'border-[#9A5B13] font-semibold text-[#111418]'
+                  : 'border-transparent font-medium text-[#525B67] hover:border-[#D4D9E2] hover:text-[#111418]'
               }`}
             >
-              <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#E5A95E]' : 'text-[#6E7785]'}`} />
+              <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#9A5B13]' : 'text-[#6E7785]'}`} />
               <span>{item.label}</span>
             </button>
           );

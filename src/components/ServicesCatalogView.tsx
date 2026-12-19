@@ -280,7 +280,7 @@ export function ServicesCatalogView({
   return (
     <div className="space-y-5">
       {/* Header & Workspace Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
             Serviços, Receitas & Preços
@@ -452,7 +452,7 @@ export function ServicesCatalogView({
             <div className="overflow-x-auto">
               <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#ECEFF3] bg-[#FAFBFD] text-[11px] text-[#6E7785]">
+                  <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                     <th className="px-4 py-2.5 font-medium">Serviço SQL</th>
                     <th className="px-4 py-2.5 font-medium">Retorno</th>
                     <th className="px-4 py-2.5 font-medium">Receita de insumos</th>
@@ -965,7 +965,7 @@ export function ServicesCatalogView({
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#6E7785]">
+              <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                 <th className="w-12 px-4 py-3 text-center font-medium">Ativo</th>
                 <th className="px-4 py-3 font-medium">Serviço</th>
                 <th className="px-4 py-3 font-medium">Categoria</th>

@@ -100,6 +100,41 @@ export async function loginWithEmailPassword(
   };
 }
 
+export async function bootstrapFirstAdmin(
+  nome: string,
+  email: string,
+  password: string
+): Promise<{ token: string; expiresAt: number; user: AuthUserProfile }> {
+  const res = await fetch('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'X-Requested-With': 'StarStudioApp',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ nome: nome.trim(), email: email.trim(), password }),
+  });
+
+  const data = (await res.json()) as {
+    ok?: boolean;
+    token?: string;
+    expiresAt?: number;
+    user?: AuthUserProfile;
+    error?: string;
+  };
+
+  if (!res.ok || !data.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Não foi possível criar o administrador inicial.');
+  }
+
+  activeBearerToken = data.token;
+  return {
+    token: data.token,
+    expiresAt: data.expiresAt ?? Date.now() + 12 * 60 * 60 * 1000,
+    user: data.user,
+  };
+}
+
 export async function logoutSession(): Promise<void> {
   const current = activeBearerToken;
   activeBearerToken = null;

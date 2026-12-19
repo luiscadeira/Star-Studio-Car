@@ -555,6 +555,97 @@ export class StarStudioAuth {
     return { studioName, userCount: Number(row?.cnt ?? 0) };
   }
 
+  public bootstrapFirstAdmin(input: {
+    nome: unknown;
+    email: unknown;
+    password: unknown;
+  }):
+    | { ok: true; token: string; expiresAt: number; user: AuthUserProfile }
+    | { ok: false; status: number; error: string } {
+    const nome = cleanText(input.nome, 80);
+    const email = normalizeEmail(input.email);
+    const password = typeof input.password === 'string' ? input.password : '';
+
+    if (nome.length < 2) {
+      return { ok: false, status: 400, error: 'Informe o nome do administrador (mín. 2 caracteres).' };
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { ok: false, status: 400, error: 'Informe um e-mail válido.' };
+    }
+    if (password.length < 8 || password.length > 128) {
+      return { ok: false, status: 400, error: 'A senha inicial deve ter entre 8 e 128 caracteres.' };
+    }
+
+    const db = this.getDb();
+    const today = new Date().toISOString().slice(0, 10);
+    const passwordHash = bcrypt.hashSync(password, 10);
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const existingCount = Number(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM usuarios').get() as { cnt?: number } | undefined)?.cnt ?? 0
+      );
+      if (existingCount > 0) {
+        db.exec('ROLLBACK;');
+        return {
+          ok: false,
+          status: 409,
+          error: 'O administrador inicial já foi configurado. Faça login normalmente.',
+        };
+      }
+
+      db.prepare(`
+        INSERT OR IGNORE INTO permissoes (idPermissao, nome, permissoes, situacao, data)
+        VALUES (1, 'Administrador', ?, 1, ?)
+      `).run(JSON.stringify(ADMIN_PERMISSIONS), today);
+
+      const ins = db
+        .prepare(`
+          INSERT INTO usuarios (
+            nome, email, senha, situacao, dataCadastro, permissoes_id, permissoes_custom
+          ) VALUES (?, ?, ?, 1, ?, 1, '')
+        `)
+        .run(nome, email, passwordHash, today);
+
+      const userId = Number(ins.lastInsertRowid);
+      const token = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = hashSessionToken(token);
+      const now = Date.now();
+      const expiresAt = now + SESSION_TTL_MS;
+
+      db.prepare(`
+        INSERT INTO auth_sessions (token_hash, usuario_id, created_at, expires_at)
+        VALUES (?, ?, ?, ?)
+      `).run(tokenHash, userId, now, expiresAt);
+
+      db.exec('COMMIT;');
+
+      return {
+        ok: true,
+        token,
+        expiresAt,
+        user: {
+          idUsuarios: userId,
+          nome,
+          email,
+          telefone: '',
+          permissoesId: 1,
+          perfil: 'Administrador',
+          isAdmin: true,
+          dataExpiracao: null,
+          permissions: { ...ADMIN_PERMISSIONS },
+        },
+      };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   public login(
     rawEmail: unknown,
     rawPassword: unknown,

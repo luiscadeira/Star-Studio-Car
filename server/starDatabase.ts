@@ -373,86 +373,401 @@ export class StarStudioDatabase {
   }
 
   public init(): void {
+    fs.mkdirSync(this.dataDir, { recursive: true });
     fs.mkdirSync(this.backupsDir, { recursive: true });
 
     const sourceExists = fs.existsSync(this.sourceSqlPath);
     const backupExists = fs.existsSync(this.backupSqlPath);
     const activeSourcePath = backupExists ? this.backupSqlPath : sourceExists ? this.sourceSqlPath : null;
 
-    // 1. Always preserve an untouched backup copy first when the source SQL is present
+    // 1. Always preserve an untouched backup copy first when a legacy source SQL file is present
     if (!backupExists && sourceExists) {
       fs.copyFileSync(this.sourceSqlPath, this.backupSqlPath);
     }
 
-    // 2. If the original SQL dump is absent, open the existing live SQLite DB (or recover latest snapshot)
-    if (!activeSourcePath) {
-      if (!fs.existsSync(this.sqlitePath)) {
-        const snapshots = fs
-          .readdirSync(this.backupsDir)
-          .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.sqlite'))
-          .sort()
-          .reverse();
-        for (const snap of snapshots) {
-          const snapPath = safeJoin(this.backupsDir, snap);
-          try {
-            const probe = new DatabaseSync(snapPath, { readOnly: true });
-            const okRow = probe.prepare('PRAGMA integrity_check;').get() as
-              | { integrity_check?: string }
-              | undefined;
-            probe.close();
-            if (okRow?.integrity_check === 'ok') {
-              fs.copyFileSync(snapPath, this.sqlitePath);
-              break;
-            }
-          } catch {
-            // Try older snapshot
+    // 2. If a live SQLite database already exists, preserve and upgrade it non-destructively
+    if (fs.existsSync(this.sqlitePath)) {
+      if (activeSourcePath && fs.existsSync(this.metaPath)) {
+        try {
+          const backupBuf = fs.readFileSync(activeSourcePath);
+          const backupSha256 = crypto.createHash('sha256').update(backupBuf).digest('hex');
+          const storedMeta = JSON.parse(fs.readFileSync(this.metaPath, 'utf8'));
+          if (storedMeta?.backupSha256 === backupSha256) {
+            this.dumpMeta = storedMeta;
           }
+          this.db = new DatabaseSync(this.sqlitePath);
+          this.db.exec('PRAGMA foreign_keys = ON;');
+          this.ensureExtendedSchema(this.db, backupBuf);
+          this.runControlledMigrations(this.db);
+          return;
+        } catch {
+          // Fall through to open existing DB without reading legacy metadata
         }
-      }
-      if (!fs.existsSync(this.sqlitePath)) {
-        throw new Error('Banco SQLite e backup base não encontrados em data/.');
       }
       this.db = new DatabaseSync(this.sqlitePath);
       this.db.exec('PRAGMA foreign_keys = ON;');
       this.ensureExtendedSchema(this.db, Buffer.alloc(0));
+      this.runControlledMigrations(this.db);
       return;
     }
 
-    const backupBuf = fs.readFileSync(activeSourcePath);
-    const backupSha256 = crypto.createHash('sha256').update(backupBuf).digest('hex');
-
-    const alreadyInitialized =
-      fs.existsSync(this.sqlitePath) &&
-      fs.existsSync(this.metaPath) &&
-      fs.existsSync(this.updatedSqlPath) &&
-      fs.existsSync(this.migrationSqlPath);
-
-    if (alreadyInitialized) {
+    // 3. No live DB yet: try recovering the latest valid .sqlite snapshot in data/backups/
+    const snapshots = fs
+      .readdirSync(this.backupsDir)
+      .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.sqlite'))
+      .sort()
+      .reverse();
+    for (const snap of snapshots) {
+      const snapPath = safeJoin(this.backupsDir, snap);
       try {
-        const storedMeta = JSON.parse(fs.readFileSync(this.metaPath, 'utf8'));
-        if (storedMeta?.backupSha256 === backupSha256) {
-          this.dumpMeta = storedMeta;
+        const probe = new DatabaseSync(snapPath, { readOnly: true });
+        const okRow = probe.prepare('PRAGMA integrity_check;').get() as
+          | { integrity_check?: string }
+          | undefined;
+        probe.close();
+        if (okRow?.integrity_check === 'ok') {
+          fs.copyFileSync(snapPath, this.sqlitePath);
           this.db = new DatabaseSync(this.sqlitePath);
           this.db.exec('PRAGMA foreign_keys = ON;');
-          this.ensureExtendedSchema(this.db, backupBuf);
+          this.ensureExtendedSchema(this.db, Buffer.alloc(0));
+          this.runControlledMigrations(this.db);
           return;
         }
       } catch {
-        // Rebuild below if meta is corrupted
+        // Try older snapshot
       }
     }
 
-    // If a live SQLite DB exists even when metadata artifacts were cleared, keep using live data safely
-    if (fs.existsSync(this.sqlitePath)) {
-      this.db = new DatabaseSync(this.sqlitePath);
-      this.db.exec('PRAGMA foreign_keys = ON;');
-      this.ensureExtendedSchema(this.db, backupBuf);
+    // 4. No live DB and no snapshot: import legacy SQL dump only if explicitly supplied locally
+    if (activeSourcePath) {
+      const backupBuf = fs.readFileSync(activeSourcePath);
+      const backupSha256 = crypto.createHash('sha256').update(backupBuf).digest('hex');
+      this.buildFromSqlBuffer(backupBuf, backupSha256, 'star_08.12.2026.sql');
+      if (this.db) {
+        this.ensureExtendedSchema(this.db, backupBuf);
+        this.runControlledMigrations(this.db);
+      }
       return;
     }
 
-    this.buildFromSqlBuffer(backupBuf, backupSha256, 'star_08.12.2026.sql');
-    if (this.db) {
-      this.ensureExtendedSchema(this.db, backupBuf);
+    // 5. Clean install (no existing DB, no backups, no SQL dump): create empty schema cleanly
+    this.db = new DatabaseSync(this.sqlitePath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.createEmptySchema(this.db);
+    this.ensureExtendedSchema(this.db, Buffer.alloc(0));
+    this.runControlledMigrations(this.db);
+  }
+
+  private createEmptySchema(db: DatabaseSync): void {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS emitente (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL DEFAULT 'STAR STUDIO CAR',
+        nome_fantasia TEXT NOT NULL DEFAULT 'STAR STUDIO CAR',
+        cnpj TEXT NOT NULL DEFAULT '',
+        ie TEXT NOT NULL DEFAULT '',
+        rua TEXT NOT NULL DEFAULT '',
+        numero TEXT NOT NULL DEFAULT '',
+        complemento TEXT NOT NULL DEFAULT '',
+        bairro TEXT NOT NULL DEFAULT '',
+        cidade TEXT NOT NULL DEFAULT '',
+        uf TEXT NOT NULL DEFAULT '',
+        telefone TEXT NOT NULL DEFAULT '',
+        whatsapp TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        url_logo TEXT NOT NULL DEFAULT '',
+        cep TEXT NOT NULL DEFAULT '',
+        instagram TEXT NOT NULL DEFAULT '',
+        facebook TEXT NOT NULL DEFAULT '',
+        youtube TEXT NOT NULL DEFAULT '',
+        website TEXT NOT NULL DEFAULT '',
+        google_business TEXT NOT NULL DEFAULT '',
+        responsavel TEXT NOT NULL DEFAULT '',
+        maps_url TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS clientes (
+        idClientes INTEGER PRIMARY KEY AUTOINCREMENT,
+        numero_cadastro INTEGER NOT NULL UNIQUE,
+        nomeCliente TEXT NOT NULL,
+        placa TEXT NOT NULL DEFAULT '',
+        veiculo TEXT NOT NULL DEFAULT '',
+        documento TEXT NOT NULL DEFAULT '',
+        telefone TEXT NOT NULL DEFAULT '',
+        celular TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        dataCadastro TEXT,
+        rua TEXT NOT NULL DEFAULT '',
+        numero TEXT NOT NULL DEFAULT '',
+        bairro TEXT NOT NULL DEFAULT '',
+        cidade TEXT NOT NULL DEFAULT '',
+        estado TEXT NOT NULL DEFAULT '',
+        cep TEXT NOT NULL DEFAULT '',
+        contato TEXT NOT NULL DEFAULT '',
+        complemento TEXT NOT NULL DEFAULT '',
+        fornecedor TEXT NOT NULL DEFAULT '0',
+        pessoa_fisica INTEGER,
+        observacoes TEXT NOT NULL DEFAULT '',
+        rg TEXT NOT NULL DEFAULT '',
+        foto TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS clientes_sequencia (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ultimo_numero INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO clientes_sequencia (id, ultimo_numero) VALUES (1, 0);
+
+      CREATE TRIGGER IF NOT EXISTS trg_clientes_seq_ai
+      AFTER INSERT ON clientes
+      BEGIN
+        UPDATE clientes_sequencia
+        SET ultimo_numero = MAX(ultimo_numero, NEW.numero_cadastro)
+        WHERE id = 1;
+      END;
+
+      CREATE TABLE IF NOT EXISTS carros (
+        idCarros INTEGER PRIMARY KEY AUTOINCREMENT,
+        idClientes INTEGER NOT NULL,
+        nome_cliente TEXT NOT NULL DEFAULT '',
+        carro TEXT NOT NULL DEFAULT '',
+        placa TEXT NOT NULL DEFAULT '',
+        montadora TEXT NOT NULL DEFAULT '',
+        anoFabricacao TEXT NOT NULL DEFAULT '',
+        anoModelo TEXT NOT NULL DEFAULT '',
+        cor TEXT NOT NULL DEFAULT '',
+        tipo TEXT NOT NULL DEFAULT '',
+        chassi TEXT NOT NULL DEFAULT '',
+        municipio TEXT NOT NULL DEFAULT '',
+        uf TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        dataCadastro TEXT,
+        bancoCouro TEXT NOT NULL DEFAULT 'Não',
+        foto TEXT NOT NULL DEFAULT '',
+        dataAlteracao TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS servicos (
+        idServicos INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL,
+        descricao TEXT NOT NULL DEFAULT '',
+        preco REAL NOT NULL DEFAULT 0,
+        manutencao_obrigatoria INTEGER NOT NULL DEFAULT 0,
+        intervalos_meses TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS produtos (
+        idProdutos INTEGER PRIMARY KEY AUTOINCREMENT,
+        codDeBarra TEXT NOT NULL DEFAULT '',
+        descricao TEXT NOT NULL DEFAULT '',
+        unidade TEXT NOT NULL DEFAULT '',
+        precoCompra REAL,
+        precoVenda REAL NOT NULL DEFAULT 0,
+        estoque INTEGER NOT NULL DEFAULT 0,
+        estoqueMinimo INTEGER NOT NULL DEFAULT 0,
+        saida INTEGER NOT NULL DEFAULT 1,
+        entrada INTEGER NOT NULL DEFAULT 1
+      );
+
+      CREATE TABLE IF NOT EXISTS agendamentos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cliente_id INTEGER NOT NULL,
+        servico_id INTEGER NOT NULL,
+        carro_id INTEGER,
+        data_hora_inicio TEXT,
+        data_hora_fim TEXT,
+        status TEXT NOT NULL DEFAULT 'pendente',
+        observacoes TEXT NOT NULL DEFAULT '',
+        criado_em TEXT,
+        atualizado_em TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS lancamentos (
+        idLancamentos INTEGER PRIMARY KEY AUTOINCREMENT,
+        descricao TEXT NOT NULL DEFAULT '',
+        valor REAL NOT NULL DEFAULT 0,
+        desconto REAL NOT NULL DEFAULT 0,
+        valor_desconto REAL NOT NULL DEFAULT 0,
+        tipo_desconto TEXT NOT NULL DEFAULT '',
+        data_vencimento TEXT,
+        data_pagamento TEXT,
+        baixado INTEGER NOT NULL DEFAULT 0,
+        cliente_fornecedor TEXT NOT NULL DEFAULT '',
+        forma_pgto TEXT NOT NULL DEFAULT '',
+        tipo TEXT NOT NULL DEFAULT '',
+        observacoes TEXT NOT NULL DEFAULT '',
+        clientes_id INTEGER REFERENCES clientes(idClientes)
+      );
+
+      CREATE TABLE IF NOT EXISTS os (
+        idOs INTEGER PRIMARY KEY AUTOINCREMENT,
+        agendamento_id INTEGER,
+        dataInicial TEXT,
+        dataFinal TEXT,
+        garantia TEXT NOT NULL DEFAULT '',
+        descricaoProduto TEXT NOT NULL DEFAULT '',
+        defeito TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        observacoes TEXT NOT NULL DEFAULT '',
+        laudoTecnico TEXT NOT NULL DEFAULT '',
+        valorTotal REAL NOT NULL DEFAULT 0,
+        clientes_id INTEGER NOT NULL REFERENCES clientes(idClientes),
+        lancamento INTEGER REFERENCES lancamentos(idLancamentos),
+        faturado INTEGER NOT NULL DEFAULT 0,
+        desconto REAL NOT NULL DEFAULT 0,
+        valor_desconto REAL NOT NULL DEFAULT 0,
+        tipo_desconto TEXT NOT NULL DEFAULT '',
+        idCarros INTEGER NOT NULL DEFAULT 0,
+        quantidade_meses INTEGER,
+        banco_couro INTEGER,
+        proxima_data_manutencao TEXT,
+        numero_os INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS os_sequencia (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ultimo_numero INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO os_sequencia (id, ultimo_numero) VALUES (1, 0);
+
+      CREATE TABLE IF NOT EXISTS servicos_os (
+        idServicos_os INTEGER PRIMARY KEY AUTOINCREMENT,
+        servico TEXT NOT NULL DEFAULT '',
+        quantidade REAL NOT NULL DEFAULT 1,
+        preco REAL NOT NULL DEFAULT 0,
+        os_id INTEGER NOT NULL,
+        servicos_id INTEGER NOT NULL REFERENCES servicos(idServicos),
+        subTotal REAL NOT NULL DEFAULT 0,
+        data TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS produtos_os (
+        idProdutos_os INTEGER PRIMARY KEY AUTOINCREMENT,
+        quantidade INTEGER NOT NULL DEFAULT 1,
+        descricao TEXT NOT NULL DEFAULT '',
+        preco REAL NOT NULL DEFAULT 0,
+        os_id INTEGER NOT NULL,
+        produtos_id INTEGER NOT NULL REFERENCES produtos(idProdutos),
+        subTotal REAL NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS anexos (
+        idAnexos INTEGER PRIMARY KEY AUTOINCREMENT,
+        anexo TEXT NOT NULL DEFAULT '',
+        thumb TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        path TEXT NOT NULL DEFAULT '',
+        os_id INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS anotacoes_os (
+        idAnotacoes INTEGER PRIMARY KEY AUTOINCREMENT,
+        anotacao TEXT NOT NULL DEFAULT '',
+        data_hora TEXT,
+        os_id INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS fotos_os (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        idOs INTEGER NOT NULL REFERENCES os(idOs) ON DELETE CASCADE,
+        tipo TEXT NOT NULL DEFAULT 'antes',
+        categoria TEXT NOT NULL DEFAULT '',
+        caminho TEXT NOT NULL DEFAULT '',
+        data_cadastro TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS orcamentos_sequencia (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ultimo_numero INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO orcamentos_sequencia (id, ultimo_numero) VALUES (1, 0);
+    `);
+
+    const emCount = Number(
+      (db.prepare('SELECT COUNT(*) AS cnt FROM emitente').get() as { cnt?: number } | undefined)?.cnt ?? 0
+    );
+    if (emCount === 0) {
+      db.prepare(
+        "INSERT INTO emitente (nome, nome_fantasia) VALUES ('STAR STUDIO CAR', 'STAR STUDIO CAR')"
+      ).run();
+    }
+  }
+
+  private runControlledMigrations(db: DatabaseSync): void {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+
+    const applied = new Set(
+      (db.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>).map(
+        (r) => Number(r.version)
+      )
+    );
+    const now = new Date().toISOString();
+    const record = db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    );
+
+    const migrations: Array<{ version: number; name: string; run: () => void }> = [
+      {
+        version: 1,
+        name: '001_core_schema_and_sequences',
+        run: () => {
+          db.exec(`
+            CREATE TABLE IF NOT EXISTS clientes_sequencia (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              ultimo_numero INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO clientes_sequencia (id, ultimo_numero) VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS os_sequencia (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              ultimo_numero INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO os_sequencia (id, ultimo_numero) VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS orcamentos_sequencia (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              ultimo_numero INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO orcamentos_sequencia (id, ultimo_numero) VALUES (1, 0);
+          `);
+        },
+      },
+      {
+        version: 2,
+        name: '002_unique_indexes_and_app_config',
+        run: () => {
+          db.exec(`
+            CREATE TABLE IF NOT EXISTS app_config (
+              key TEXT PRIMARY KEY,
+              value_json TEXT NOT NULL DEFAULT '{}',
+              updated_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_carros_cliente ON carros(idClientes);
+            CREATE INDEX IF NOT EXISTS idx_os_cliente ON os(clientes_id);
+            CREATE INDEX IF NOT EXISTS idx_agendamentos_data ON agendamentos(data_hora_inicio);
+            CREATE INDEX IF NOT EXISTS idx_lancamentos_venc ON lancamentos(data_vencimento);
+          `);
+        },
+      },
+    ];
+
+    for (const mig of migrations) {
+      if (applied.has(mig.version)) continue;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        mig.run();
+        record.run(mig.version, mig.name, now);
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
     }
   }
 
@@ -514,7 +829,7 @@ export class StarStudioDatabase {
       }
     }
 
-    if (needBackfillProd || needBackfillAg || needBackfillEm) {
+    if (backupBuf.length > 0 && (needBackfillProd || needBackfillAg || needBackfillEm)) {
       const rawSql = backupBuf.toString('utf8');
       if (needBackfillProd) {
         const prods = parseSqlInsertTable(rawSql, 'produtos');

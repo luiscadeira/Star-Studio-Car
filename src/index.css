@@ -33,6 +33,8 @@
   body {
     overflow-x: clip;
     overscroll-behavior-y: contain;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   html.dark {
@@ -48,6 +50,10 @@
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+  }
+
+  h1, h2 {
+    text-wrap: balance;
   }
 
   button,
@@ -203,14 +209,17 @@ html.dark .text-\[\#2A3038\]:not(.keep-light-surface):not(.keep-light-surface *)
   color: #F1F3F6;
 }
 html.dark .text-\[\#3B424D\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .text-\[\#4B5563\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#4B5563\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#374151\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #D2D8E1;
 }
 html.dark .text-\[\#525B67\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #A2ACB9;
 }
 html.dark .text-\[\#6E7785\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .text-\[\#6B7280\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#6B7280\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#6B7380\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#8A94A6\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #8590A0;
 }
 html.dark .text-\[\#9AA3AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -225,7 +234,8 @@ html.dark .placeholder\:text-\[\#8A94A3\]:not(.keep-light-surface):not(.keep-lig
 }
 html.dark .text-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .text-\[\#B45309\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .text-\[\#92400E\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#92400E\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#D97706\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #E5A95E;
 }
 html.dark .text-\[\#7E490D\]:not(.keep-light-surface):not(.keep-light-surface *),
@@ -234,7 +244,8 @@ html.dark .text-\[\#78350F\]:not(.keep-light-surface):not(.keep-light-surface *)
   color: #F2C585;
 }
 html.dark .text-\[\#0E7A46\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .text-\[\#126B3B\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .text-\[\#126B3B\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .text-\[\#047857\]:not(.keep-light-surface):not(.keep-light-surface *) {
   color: #34D399;
 }
 html.dark .text-\[\#1E40AF\]:not(.keep-light-surface):not(.keep-light-surface *),
@@ -271,7 +282,9 @@ html.dark .border-\[\#F1F3F5\]:not(.keep-light-surface):not(.keep-light-surface 
 }
 html.dark .border-\[\#D4D9E2\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#C6CCD5\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#D1D5DB\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#D1D5DB\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#CBD2DC\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#9AA3AF\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #2E3747;
 }
 html.dark .border-\[\#9A5B13\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -282,6 +295,7 @@ html.dark .border-\[\#E9C99E\]:not(.keep-light-surface):not(.keep-light-surface 
 html.dark .border-\[\#EBD2B0\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#E6B87A\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#E6C596\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#E6C79C\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#F2D3A4\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#F3D8A8\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#F5D6B3\]:not(.keep-light-surface):not(.keep-light-surface *),
@@ -294,7 +308,8 @@ html.dark .border-\[\#B7DFCA\]:not(.keep-light-surface):not(.keep-light-surface 
 html.dark .border-\[\#B8E3CB\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#BCE2CB\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#D4DFD7\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#A7F3D0\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#A7F3D0\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#BBF7D0\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #1F4E38;
 }
 html.dark .border-\[\#BFDBFE\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -305,7 +320,8 @@ html.dark .border-\[\#DDD6FE\]:not(.keep-light-surface):not(.keep-light-surface 
 }
 html.dark .border-\[\#F8C2C2\]:not(.keep-light-surface):not(.keep-light-surface *),
 html.dark .border-\[\#F5C2C7\]:not(.keep-light-surface):not(.keep-light-surface *),
-html.dark .border-\[\#F5C6C3\]:not(.keep-light-surface):not(.keep-light-surface *) {
+html.dark .border-\[\#F5C6C3\]:not(.keep-light-surface):not(.keep-light-surface *),
+html.dark .border-\[\#FECACA\]:not(.keep-light-surface):not(.keep-light-surface *) {
   border-color: #5F2329;
 }
 html.dark .border-\[\#111418\]:not(.keep-light-surface):not(.keep-light-surface *) {
@@ -376,6 +392,29 @@ html.dark .finance-bar-dark {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle modern scrollbars for tables and tab strips */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(110, 119, 133, 0.28) transparent;
+}
+html.dark * {
+  scrollbar-color: rgba(133, 144, 160, 0.25) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(110, 119, 133, 0.28);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(110, 119, 133, 0.45);
 }
 
 @media (prefers-reduced-motion: reduce) {

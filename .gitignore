@@ -1,8 +1,28 @@
+# Dependencies and build output
 node_modules/
 build/
 dist/
 coverage/
-.DS_Store
-*.log
+
+# Environment and secrets
 .env*
 !.env.example
+
+# Operating system and logs
+.DS_Store
+Thumbs.db
+*.log
+
+# Private runtime data, SQLite databases, backups, and user uploads
+data/
+backups/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db
+*.db-wal
+*.db-shm
+*.sql
+*.bak
+public/assets/aistudio/*.sql

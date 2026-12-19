@@ -540,10 +540,20 @@ export class StarClientPortal {
     db: DatabaseSync,
     params: { email: string; phone: string; documento: string }
   ): number | null {
-    // 1. Exact email match in `clientes`
+    // 1. Exact email match in `clientes` (prefer record with most OS, vehicles and valid document)
     if (params.email) {
       const byEmail = db
-        .prepare("SELECT idClientes FROM clientes WHERE LOWER(TRIM(email)) = ? ORDER BY idClientes ASC LIMIT 1")
+        .prepare(
+          `SELECT c.idClientes
+           FROM clientes c
+           WHERE LOWER(TRIM(c.email)) = ?
+           ORDER BY
+             (SELECT COUNT(*) FROM os o WHERE o.clientes_id = c.idClientes) DESC,
+             (SELECT COUNT(*) FROM carros v WHERE v.idClientes = c.idClientes) DESC,
+             CASE WHEN TRIM(COALESCE(c.documento, '')) NOT IN ('', '0') THEN 1 ELSE 0 END DESC,
+             c.idClientes ASC
+           LIMIT 1`
+        )
         .get(params.email) as { idClientes: number } | undefined;
       if (byEmail) return Number(byEmail.idClientes);
     }
@@ -615,7 +625,17 @@ export class StarClientPortal {
 
     const cliByEmail = validEmail
       ? (db
-          .prepare('SELECT * FROM clientes WHERE LOWER(TRIM(email)) = ? ORDER BY idClientes ASC LIMIT 1')
+          .prepare(
+            `SELECT c.*
+             FROM clientes c
+             WHERE LOWER(TRIM(c.email)) = ?
+             ORDER BY
+               (SELECT COUNT(*) FROM os o WHERE o.clientes_id = c.idClientes) DESC,
+               (SELECT COUNT(*) FROM carros v WHERE v.idClientes = c.idClientes) DESC,
+               CASE WHEN TRIM(COALESCE(c.documento, '')) NOT IN ('', '0') THEN 1 ELSE 0 END DESC,
+               c.idClientes ASC
+             LIMIT 1`
+          )
           .get(validEmail) as Record<string, unknown> | undefined)
       : undefined;
 
@@ -1416,6 +1436,8 @@ export class StarClientPortal {
       if (ord.status.trim().toLowerCase() === 'cancelado') continue;
       const rawMaint = ord.proximaDataManutencao ? ord.proximaDataManutencao.slice(0, 10) : '';
       if (!/^\d{4}-\d{2}-\d{2}$/.test(rawMaint)) continue;
+      const [my, mm, md] = rawMaint.split('-').map(Number);
+      if (!Number.isFinite(my) || my < 2000) continue;
 
       const vehicleKey = ord.idCarros
         ? `car-${ord.idCarros}`
@@ -1423,7 +1445,6 @@ export class StarClientPortal {
       if (seenVehicles.has(vehicleKey)) continue;
       seenVehicles.add(vehicleKey);
 
-      const [my, mm, md] = rawMaint.split('-').map(Number);
       const targetUtc = Date.UTC(my, mm - 1, md);
       const daysDiff = Math.round((targetUtc - todayUtc) / 86400000);
       const urgency: ClientMaintenanceAlert['urgency'] =
@@ -1550,21 +1571,27 @@ export class StarClientPortal {
       `)
       .all(clientesId) as Array<Record<string, unknown>>;
 
-    return rows.map((r) => ({
-      idCarros: Number(r.idCarros),
-      idClientes: Number(r.idClientes),
-      montadora: String(r.montadora ?? ''),
-      carro: String(r.carro ?? ''),
-      anoFabricacao: String(r.anoFabricacao ?? ''),
-      anoModelo: String(r.anoModelo ?? ''),
-      cor: String(r.cor ?? ''),
-      placa: String(r.placa ?? ''),
-      tipo: String(r.tipo || 'Carro'),
-      bancoCouro: String(r.bancoCouro || 'Não'),
-      osCount: Number(r.osCount ?? 0),
-      agCount: Number(r.agCount ?? 0),
-      dataCadastro: r.dataCadastro ? String(r.dataCadastro) : null,
-    }));
+    return rows.map((r) => {
+      const rawStatus = String(r.status ?? '').trim().toLowerCase();
+      const status: 'ativo' | 'inativo' =
+        rawStatus === 'inativo' || rawStatus === 'vendido' ? 'inativo' : 'ativo';
+      return {
+        idCarros: Number(r.idCarros),
+        idClientes: Number(r.idClientes),
+        montadora: String(r.montadora ?? ''),
+        carro: String(r.carro ?? ''),
+        anoFabricacao: String(r.anoFabricacao ?? ''),
+        anoModelo: String(r.anoModelo ?? ''),
+        cor: String(r.cor ?? ''),
+        placa: String(r.placa ?? ''),
+        tipo: String(r.tipo || 'Carro'),
+        bancoCouro: String(r.bancoCouro || 'Não'),
+        status,
+        osCount: Number(r.osCount ?? 0),
+        agCount: Number(r.agCount ?? 0),
+        dataCadastro: r.dataCadastro ? String(r.dataCadastro) : null,
+      };
+    });
   }
 
   public createVehicleForClient(user: ClientPortalUser, input: Record<string, unknown>) {
@@ -1583,13 +1610,16 @@ export class StarClientPortal {
       throw new Error(`Já existe um veículo cadastrado com a placa ${placa}.`);
     }
 
+    const rawStatus = String(input.status ?? '').trim().toLowerCase();
+    const status: 'ativo' | 'inativo' =
+      rawStatus === 'inativo' || rawStatus === 'vendido' ? 'inativo' : 'ativo';
     const now = nowSql();
     const res = db
       .prepare(`
         INSERT INTO carros (
           idClientes, nome_cliente, carro, placa, montadora, anoFabricacao, anoModelo,
           cor, tipo, chassi, municipio, uf, status, dataCadastro, dataAlteracao, bancoCouro, foto
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', ?, ?, ?, '')
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '')
       `)
       .run(
         user.clientes_id,
@@ -1603,6 +1633,7 @@ export class StarClientPortal {
         cleanStr(input.tipo, 20) || 'Carro',
         user.cidade,
         user.estado,
+        status,
         now,
         now,
         cleanStr(input.bancoCouro, 3) === 'Sim' ? 'Sim' : 'Não'
@@ -1618,8 +1649,8 @@ export class StarClientPortal {
     const db = this.getDb();
     // Strict resource ownership check!
     const existing = db
-      .prepare('SELECT idCarros FROM carros WHERE idCarros = ? AND idClientes = ?')
-      .get(idCarros, user.clientes_id) as { idCarros: number } | undefined;
+      .prepare('SELECT idCarros, status FROM carros WHERE idCarros = ? AND idClientes = ?')
+      .get(idCarros, user.clientes_id) as { idCarros: number; status: string } | undefined;
     if (!existing) throw new Error('Veículo não encontrado na sua conta.');
 
     const carro = cleanStr(input.carro, 255);
@@ -1636,10 +1667,15 @@ export class StarClientPortal {
       throw new Error(`Já existe outro veículo com a placa ${placa}.`);
     }
 
+    const rawIncoming =
+      input.status !== undefined ? String(input.status).trim().toLowerCase() : String(existing.status ?? '').trim().toLowerCase();
+    const status: 'ativo' | 'inativo' =
+      rawIncoming === 'inativo' || rawIncoming === 'vendido' ? 'inativo' : 'ativo';
+
     db.prepare(`
       UPDATE carros SET
         carro = ?, placa = ?, montadora = ?, anoFabricacao = ?, anoModelo = ?,
-        cor = ?, tipo = ?, bancoCouro = ?, dataAlteracao = ?
+        cor = ?, tipo = ?, bancoCouro = ?, status = ?, dataAlteracao = ?
       WHERE idCarros = ? AND idClientes = ?
     `).run(
       carro,
@@ -1650,6 +1686,7 @@ export class StarClientPortal {
       cleanStr(input.cor, 50),
       cleanStr(input.tipo, 20) || 'Carro',
       cleanStr(input.bancoCouro, 3) === 'Sim' ? 'Sim' : 'Não',
+      status,
       nowSql(),
       idCarros,
       user.clientes_id
@@ -2100,9 +2137,13 @@ export class StarClientPortal {
 
     // Ownership check on vehicle
     const ownCar = db
-      .prepare('SELECT idCarros FROM carros WHERE idCarros = ? AND idClientes = ?')
-      .get(carroId, user.clientes_id) as { idCarros: number } | undefined;
+      .prepare('SELECT idCarros, status FROM carros WHERE idCarros = ? AND idClientes = ?')
+      .get(carroId, user.clientes_id) as { idCarros: number; status?: string } | undefined;
     if (!ownCar) throw new Error('Selecione um veículo pertencente à sua conta.');
+    const carStatus = String(ownCar.status ?? '').trim().toLowerCase();
+    if (carStatus === 'inativo' || carStatus === 'vendido') {
+      throw new Error('Este veículo está marcado como inativo. Reative-o em Meus Veículos para agendar.');
+    }
 
     const srv = db
       .prepare('SELECT idServicos, nome FROM servicos WHERE idServicos = ?')

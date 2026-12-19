@@ -825,79 +825,77 @@ export function ReportsHubView({
 
   return (
     <div className="space-y-5">
-      {/* Category Navigation Bar (responsive pills -> flat horizontal tab strip) */}
-      <div className="rounded-xl border border-[#E3E6EC] bg-white p-4 sm:p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
-              Central de Relatórios
-            </h1>
-            <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
-              Consultas dinâmicas no banco de dados com exportação oficial em PDF e Planilha Excel.
-            </p>
+      {/* Page Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
+            Central de Relatórios
+          </h1>
+          <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
+            Consultas dinâmicas no banco de dados com exportação oficial em PDF e Planilha Excel.
+          </p>
+        </div>
+        {activeTab !== 'mei' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadCurrentReport()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#F5F6F8] disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handleExportCsv()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4DFD7] bg-[#F2F9F4] px-3 text-xs font-semibold text-[#126B3B] transition-colors hover:bg-[#E4F4E9] disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Planilha CSV</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading || exportingPdf}
+              onClick={() => void handleExportPdf()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 text-[#E5A95E]" />
+              <span>{exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}</span>
+            </button>
           </div>
-          {activeTab !== 'mei' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void loadCurrentReport()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-semibold text-[#111418] transition-colors hover:bg-[#F5F6F8] disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                <span>Atualizar</span>
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleExportCsv()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4DFD7] bg-[#F2F9F4] px-3 text-xs font-semibold text-[#126B3B] transition-colors hover:bg-[#E4F4E9] disabled:opacity-50 whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>Planilha CSV</span>
-              </button>
-              <button
-                type="button"
-                disabled={loading || exportingPdf}
-                onClick={() => void handleExportPdf()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-50 whitespace-nowrap"
-              >
-                <Download className="h-3.5 w-3.5 text-[#E5A95E]" />
-                <span>{exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}</span>
-              </button>
-            </div>
-          )}
-        </div>
+        )}
+      </div>
 
-        {/* Category Switcher */}
-        <div
-          className="mt-3 flex gap-1 overflow-x-auto border-t border-[#ECEFF3] pt-3 pb-1"
-          role="tablist"
-          aria-label="Categorias de relatório"
-        >
-          {availableTabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-[#111418] text-white'
-                    : 'bg-[#F5F6F8] text-[#525B67] hover:bg-[#ECEFF3] hover:text-[#111418]'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#E5A95E]' : 'text-[#6E7785]'}`} />
-                <span className="sm:hidden">{tab.shortLabel}</span>
-                <span className="hidden sm:inline">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Category Switcher (unified underline tab bar) */}
+      <div
+        className="flex gap-1 overflow-x-auto border-b border-[#E3E6EC]"
+        role="tablist"
+        aria-label="Categorias de relatório"
+      >
+        {availableTabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs whitespace-nowrap transition-colors sm:text-[13px] ${
+                active
+                  ? 'border-[#9A5B13] font-semibold text-[#111418]'
+                  : 'border-transparent font-medium text-[#525B67] hover:border-[#D4D9E2] hover:text-[#111418]'
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#9A5B13]' : 'text-[#6E7785]'}`} />
+              <span className="sm:hidden">{tab.shortLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Embedded Official MEI Report */}

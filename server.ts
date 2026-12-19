@@ -808,6 +808,36 @@ async function startServer(): Promise<void> {
   });
 
   app.post(
+    '/api/auth/bootstrap-admin',
+    verifySameOriginMutation,
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const result = starAuth.bootstrapFirstAdmin({
+          nome: body.nome,
+          email: body.email,
+          password: body.password,
+        });
+        if (!result.ok) {
+          res.status(result.status).json({ ok: false, error: result.error });
+          return;
+        }
+        res.status(201).json({
+          ok: true,
+          token: result.token,
+          expiresAt: result.expiresAt,
+          user: result.user,
+        });
+      } catch {
+        res.status(500).json({ ok: false, error: 'Erro interno ao configurar administrador.' });
+      }
+    }
+  );
+
+  app.post(
     '/api/auth/login',
     verifySameOriginMutation,
     express.json({ limit: '16kb' }),
