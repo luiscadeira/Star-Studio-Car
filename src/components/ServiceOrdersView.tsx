@@ -4,11 +4,14 @@ import {
   type DbEmitente,
   type DbLookupOptions,
   type DbOsListRow,
+  type DbServiceRecipeRow,
   type DbVehicleHistory,
   createOs,
   fetchLookups,
   fetchOsList,
+  fetchServiceRecipes,
   fetchVehicleHistory,
+  updateOs,
   updateOsStatus,
 } from '../utils/starModulesApi';
 import { fetchDbOsDetail } from '../utils/starDbApi';
@@ -20,10 +23,12 @@ import {
   ArrowDown,
   ArrowUp,
   ClipboardList,
+  Edit3,
   Eye,
   History,
   Package,
   Plus,
+  Receipt,
   Search,
   Trash2,
   X,
@@ -152,15 +157,18 @@ export function ServiceOrdersView({
   const [osLoading, setOsLoading] = useState(false);
   const [osError, setOsError] = useState('');
 
-  // Create OS modal
+  // Create / Edit OS modal
   const [lookups, setLookups] = useState<DbLookupOptions | null>(null);
+  const [serviceRecipes, setServiceRecipes] = useState<DbServiceRecipeRow[] | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingOs, setEditingOs] = useState<DbOsDetail | null>(null);
   const [clientFilter, setClientFilter] = useState('');
   const [clientesId, setClientesId] = useState('');
   const [idCarros, setIdCarros] = useState('0');
   const [dataInicial, setDataInicial] = useState(todayISO());
   const [dataFinal, setDataFinal] = useState('');
   const [garantia, setGarantia] = useState('');
+  const [tecnicoNome, setTecnicoNome] = useState('');
   const [status, setStatus] = useState<string>('Aberto');
   const [faturado, setFaturado] = useState(false);
   const [pickedServiceId, setPickedServiceId] = useState('');
@@ -183,6 +191,19 @@ export function ServiceOrdersView({
   const [formaPgto, setFormaPgto] = useState<string>('Pix');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+
+  // Billing confirmation modal
+  const [billingTarget, setBillingTarget] = useState<{
+    idOs: number;
+    numero_os: number;
+    valorTotal: number;
+    clienteNome: string;
+    lancamentoId?: number | null;
+  } | null>(null);
+  const [billingFormaPgto, setBillingFormaPgto] = useState<string>('Pix');
+  const [billingDataPagamento, setBillingDataPagamento] = useState<string>(todayISO());
+  const [billingGerarLancamento, setBillingGerarLancamento] = useState<boolean>(true);
+  const [billingSaving, setBillingSaving] = useState<boolean>(false);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -234,11 +255,73 @@ export function ServiceOrdersView({
     }
   }, []);
 
+  const openBillingModal = (target: {
+    idOs: number;
+    numero_os: number;
+    valorTotal: number;
+    clienteNome: string;
+    lancamentoId?: number | null;
+  }) => {
+    setBillingFormaPgto('Pix');
+    setBillingDataPagamento(todayISO());
+    setBillingGerarLancamento(!target.lancamentoId && target.valorTotal > 0);
+    setBillingTarget(target);
+  };
+
+  const handleConfirmBilling = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!billingTarget || billingSaving) return;
+    setBillingSaving(true);
+    try {
+      const res = await updateOsStatus(billingTarget.idOs, 'Faturado', {
+        faturado: true,
+        gerarLancamento: billingGerarLancamento,
+        forma_pgto: billingFormaPgto,
+        data_pagamento: billingDataPagamento || todayISO(),
+      });
+      const osLabel = `OS ${String(billingTarget.numero_os).padStart(2, '0')}`;
+      onNotify(
+        res.lancamentoId
+          ? `${osLabel} faturada · lançamento #${res.lancamentoId} gerado no Financeiro`
+          : `${osLabel} marcada como faturada`
+      );
+      const billedId = billingTarget.idOs;
+      setBillingTarget(null);
+      await load();
+      if (selectedOsId === billedId) {
+        void handleOpenDetail(billedId);
+      }
+      onDataChanged?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao faturar OS.', true);
+    } finally {
+      setBillingSaving(false);
+    }
+  };
+
   const handleInlineStatus = async (row: DbOsListRow, nextStatus: string) => {
+    if (nextStatus === 'Faturado' && !row.lancamentoId && row.valorTotal > 0) {
+      openBillingModal({
+        idOs: row.idOs,
+        numero_os: row.numero_os,
+        valorTotal: row.valorTotal,
+        clienteNome: row.clienteNome,
+        lancamentoId: row.lancamentoId,
+      });
+      return;
+    }
+
     try {
       const nextFat = nextStatus === 'Faturado' ? true : nextStatus === 'Cancelado' ? false : row.faturado;
-      await updateOsStatus(row.idOs, nextStatus, nextFat);
-      onNotify(`OS ${String(row.numero_os).padStart(2, '0')} atualizada para ${nextStatus}`);
+      const res = await updateOsStatus(row.idOs, nextStatus, { faturado: nextFat });
+      const osLabel = `OS ${String(row.numero_os).padStart(2, '0')}`;
+      if (res.stockRestoredCount && res.stockRestoredCount > 0) {
+        onNotify(
+          `${osLabel} alterada para ${nextStatus} · ${res.stockRestoredCount} insumo(s) estornado(s) ao estoque`
+        );
+      } else {
+        onNotify(`${osLabel} atualizada para ${nextStatus}`);
+      }
       await load();
       onDataChanged?.();
     } catch (err) {
@@ -246,13 +329,34 @@ export function ServiceOrdersView({
     }
   };
 
+  const ensureLookupsAndRecipes = async () => {
+    const tasks: Promise<void>[] = [];
+    if (!lookups) {
+      tasks.push(
+        fetchLookups()
+          .then((data) => setLookups(data))
+          .catch(() => undefined)
+      );
+    }
+    if (!serviceRecipes) {
+      tasks.push(
+        fetchServiceRecipes()
+          .then((data) => setServiceRecipes(data))
+          .catch(() => undefined)
+      );
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+  };
+
   const openCreateModal = async () => {
+    setEditingOs(null);
     setClientFilter('');
     setClientesId('');
     setIdCarros('0');
     setDataInicial(todayISO());
     setDataFinal('');
     setGarantia('');
+    setTecnicoNome('');
     setStatus('Aberto');
     setFaturado(false);
     setPickedServiceId('');
@@ -275,24 +379,125 @@ export function ServiceOrdersView({
     setFormError('');
     setCreateOpen(true);
 
-    if (!lookups) {
-      try {
-        const data = await fetchLookups();
-        setLookups(data);
-      } catch {
-        // Handled on submit
+    await ensureLookupsAndRecipes();
+  };
+
+  const openEditModal = async (detail: DbOsDetail) => {
+    setSelectedOsId(null);
+    setEditingOs(detail);
+    setClientFilter('');
+    setClientesId(String(detail.clientes_id));
+    setIdCarros(String((detail.vehicle?.fallbackUsed ? 0 : detail.vehicle?.idCarros) || 0));
+    setDataInicial(detail.dataInicial || todayISO());
+    setDataFinal(detail.dataFinal || '');
+    setGarantia(detail.garantia || '');
+    setTecnicoNome(detail.tecnicoNome || '');
+    setStatus(detail.status || 'Aberto');
+    setFaturado(Boolean(detail.faturado));
+    setPickedServiceId('');
+    setItems(
+      detail.servicos.map((s) => ({
+        key: `${s.servicos_id}-${s.idServicos_os}`,
+        servicos_id: s.servicos_id,
+        nome: s.nome,
+        quantidade: Math.max(1, s.quantidade || 1),
+        preco: Number(s.preco || 0),
+      }))
+    );
+    setPickedProductId('');
+
+    // Ensure lookups + recipes to subtract automatic recipe ingredients from manual extras
+    let loadedRecipes = serviceRecipes;
+    let loadedLookups = lookups;
+    if (!loadedLookups || !loadedRecipes) {
+      const [lk, rc] = await Promise.all([
+        loadedLookups ? Promise.resolve(loadedLookups) : fetchLookups().catch(() => null),
+        loadedRecipes ? Promise.resolve(loadedRecipes) : fetchServiceRecipes().catch(() => null),
+      ]);
+      if (lk) {
+        loadedLookups = lk;
+        setLookups(lk);
       }
+      if (rc) {
+        loadedRecipes = rc;
+        setServiceRecipes(rc);
+      }
+    }
+
+    const recipeQtyByProd = new Map<number, number>();
+    if (loadedRecipes) {
+      const bySrvId = new Map(loadedRecipes.map((r) => [r.idServicos, r]));
+      for (const s of detail.servicos) {
+        const srv = bySrvId.get(s.servicos_id);
+        if (!srv) continue;
+        for (const ins of srv.insumos) {
+          recipeQtyByProd.set(
+            ins.produtos_id,
+            (recipeQtyByProd.get(ins.produtos_id) ?? 0) + ins.quantidade * Math.max(1, s.quantidade)
+          );
+        }
+      }
+    }
+
+    const prodUnitMap = new Map((loadedLookups?.produtos ?? []).map((p) => [p.idProdutos, p.unidade]));
+    const extras: DraftOsProductItem[] = [];
+    for (const p of detail.produtos) {
+      const recipeQty = recipeQtyByProd.get(p.produtos_id) ?? 0;
+      const remainder = Math.max(0, Number(p.quantidade) - Math.round(recipeQty));
+      if (remainder > 0) {
+        extras.push({
+          key: `${p.produtos_id}-${p.idProdutos_os}`,
+          produtos_id: p.produtos_id,
+          descricao: p.descricao,
+          unidade: prodUnitMap.get(p.produtos_id) || 'UNID',
+          quantidade: remainder,
+        });
+      }
+    }
+    setExtraProducts(extras);
+
+    const grossEstimate =
+      detail.servicos.length > 0
+        ? detail.servicos.reduce((sum, s) => sum + (Number(s.subTotal) || s.preco * s.quantidade), 0)
+        : detail.valorDesconto > 0 || detail.desconto > 0
+          ? detail.valorTotal + (detail.tipoDesconto === 'porcento' ? 0 : detail.desconto)
+          : detail.valorTotal;
+    setManualValor(String(grossEstimate || detail.valorTotal || 0));
+    setDesconto(String(detail.desconto || 0));
+    setTipoDesconto(detail.tipoDesconto === 'porcento' ? 'porcento' : 'real');
+    setDescricaoProduto(detail.descricaoProduto || '');
+    setDefeito(detail.defeito || '');
+    setObservacoes(detail.observacoes || '');
+    setLaudoTecnico(detail.laudoTecnico || '');
+    setQuantidadeMeses(detail.quantidadeMeses !== null ? String(detail.quantidadeMeses) : '');
+    setBancoCouro(detail.bancoCouro === true ? 'sim' : detail.bancoCouro === false ? 'nao' : 'none');
+    setProximaManut(detail.proximaDataManutencao || '');
+    setGerarLancamento(false);
+    setFormaPgto('Pix');
+    setFormError('');
+    setCreateOpen(true);
+  };
+
+  const handleOpenEditById = async (idOs: number) => {
+    try {
+      const detail = await fetchDbOsDetail(idOs);
+      await openEditModal(detail);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao abrir OS para edição.', true);
     }
   };
 
   useEffect(() => {
-    if (!createOpen) return;
+    if (!createOpen && !billingTarget) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCreateOpen(false);
+      if (e.key === 'Escape') {
+        if (billingTarget) setBillingTarget(null);
+        else setCreateOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [createOpen]);
+  }, [createOpen, billingTarget]);
 
   useEffect(() => {
     const cid = Number(idCarros);
@@ -335,6 +540,13 @@ export function ServiceOrdersView({
     if (!cid || !lookups) return [];
     return lookups.carros.filter((v) => v.idClientes === cid);
   }, [clientesId, lookups]);
+
+  const selectedVehicle = useMemo(
+    () => clientCars.find((v) => String(v.idCarros) === idCarros) ?? null,
+    [clientCars, idCarros]
+  );
+  const isSelectedVehicleInactive =
+    (selectedVehicle?.status ?? 'Ativo').trim().toLowerCase() === 'inativo';
 
   const handleAddServiceItem = () => {
     const sid = Number(pickedServiceId);
@@ -393,12 +605,13 @@ export function ServiceOrdersView({
 
     setSaving(true);
     try {
-      const res = await createOs({
+      const commonPayload = {
         clientes_id: Number(clientesId),
         idCarros: Number(idCarros) || 0,
         dataInicial,
         dataFinal: dataFinal || null,
         garantia: garantia.trim(),
+        tecnico_nome: tecnicoNome.trim(),
         status,
         faturado: faturado || status === 'Faturado',
         servicos: items.map((it) => ({
@@ -421,19 +634,53 @@ export function ServiceOrdersView({
         quantidade_meses: quantidadeMeses ? Number(quantidadeMeses) : null,
         banco_couro: bancoCouro === 'sim' ? true : bancoCouro === 'nao' ? false : null,
         proxima_data_manutencao: proximaManut || null,
-        gerarLancamento,
-        forma_pgto: formaPgto,
-      });
-      setCreateOpen(false);
-      onNotify(
-        gerarLancamento
-          ? `OS ${String(res.numero_os).padStart(2, '0')} (ID #${res.idOs}) e lançamento financeiro criados`
-          : `OS ${String(res.numero_os).padStart(2, '0')} (ID #${res.idOs}) criada com sucesso`
-      );
+      };
+
+      if (editingOs) {
+        const res = await updateOs(editingOs.idOs, commonPayload);
+        setCreateOpen(false);
+        const osLabel = `OS ${String(editingOs.numero_os).padStart(2, '0')}`;
+        if (res.stockWarnings && res.stockWarnings.length > 0) {
+          onNotify(
+            `${osLabel} atualizada. Atenção ao estoque: ${res.stockWarnings
+              .map((w) => `${w.descricao} (disp. ${w.disponivel}/${w.necessario})`)
+              .join(', ')}`
+          );
+        } else {
+          onNotify(`${osLabel} atualizada com sucesso`);
+        }
+      } else {
+        const res = await createOs({
+          ...commonPayload,
+          gerarLancamento,
+          forma_pgto: formaPgto,
+        });
+        setCreateOpen(false);
+        const osLabel = `OS ${String(res.numero_os).padStart(2, '0')} (ID #${res.idOs})`;
+        if (res.stockWarnings && res.stockWarnings.length > 0) {
+          onNotify(
+            `${osLabel} criada. Atenção ao estoque: ${res.stockWarnings
+              .map((w) => `${w.descricao} (disp. ${w.disponivel}/${w.necessario})`)
+              .join(', ')}`
+          );
+        } else {
+          onNotify(
+            gerarLancamento
+              ? `${osLabel} e lançamento financeiro criados`
+              : `${osLabel} criada com sucesso`
+          );
+        }
+      }
       await load();
       onDataChanged?.();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Erro ao criar ordem de serviço.');
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : editingOs
+            ? 'Erro ao atualizar ordem de serviço.'
+            : 'Erro ao criar ordem de serviço.'
+      );
     } finally {
       setSaving(false);
     }
@@ -696,8 +943,13 @@ export function ServiceOrdersView({
                         </p>
                       )}
                     </td>
-                    <td className="max-w-[180px] truncate px-3.5 py-2.5 font-medium text-[#111418]">
-                      {o.clienteNome}
+                    <td className="max-w-[180px] px-3.5 py-2.5">
+                      <p className="truncate font-medium text-[#111418]">{o.clienteNome}</p>
+                      {o.tecnicoNome && (
+                        <p className="truncate text-[10.5px] text-[#6E7785]">
+                          Téc.: {o.tecnicoNome}
+                        </p>
+                      )}
                     </td>
                     <td className="hidden max-w-[175px] px-3.5 py-2.5 md:table-cell">
                       <p className="truncate text-[#111418]">{o.veiculo || '—'}</p>
@@ -759,18 +1011,33 @@ export function ServiceOrdersView({
                       </td>
                     )}
                     <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleOpenDetail(o.idOs);
-                        }}
-                        title="Abrir detalhes da OS"
-                        className="inline-flex items-center gap-1 rounded-md border border-[#DCE0E6] bg-white px-2 py-1 text-[11px] font-medium text-[#111418] hover:bg-[#F0F2F5]"
-                      >
-                        <Eye className="h-3 w-3" />
-                        <span className="hidden xl:inline">Abrir</span>
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        {canCreateEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOpenEditById(o.idOs);
+                            }}
+                            title="Editar OS"
+                            className="rounded-md border border-[#DCE0E6] bg-white p-1.5 text-[#525B67] hover:bg-[#F0F2F5] hover:text-[#111418]"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleOpenDetail(o.idOs);
+                          }}
+                          title="Abrir detalhes da OS"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#DCE0E6] bg-white px-2 py-1 text-[11px] font-medium text-[#111418] hover:bg-[#F0F2F5]"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span className="hidden xl:inline">Abrir</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -806,9 +1073,26 @@ export function ServiceOrdersView({
           loading={osLoading}
           error={osError}
           canViewFinance={canViewFinance}
+          canCreateEdit={canCreateEdit}
           settings={settings}
           emitente={emitente}
           onClose={() => setSelectedOsId(null)}
+          onEditOs={canCreateEdit ? (detail) => void openEditModal(detail) : undefined}
+          onBillOs={
+            canCreateEdit
+              ? (detail) =>
+                  openBillingModal({
+                    idOs: detail.idOs,
+                    numero_os: detail.numero_os,
+                    valorTotal: detail.valorTotal,
+                    clienteNome: detail.clienteNome,
+                    lancamentoId: detail.lancamentos.length > 0 ? detail.lancamentos[0].idLancamentos : null,
+                  })
+              : undefined
+          }
+          onNoteAdded={() => {
+            onNotify('Anotação interna adicionada na OS');
+          }}
           onOpenInEditor={
             canUseEditor && canCreateEdit
               ? (detail) => {
@@ -820,13 +1104,13 @@ export function ServiceOrdersView({
         />
       )}
 
-      {/* Nova OS Modal */}
+      {/* Nova / Editar OS Modal */}
       {createOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#111418]/60 p-3 backdrop-blur-[1px] sm:p-6"
           role="dialog"
           aria-modal="true"
-          aria-label="Nova ordem de serviço"
+          aria-label={editingOs ? `Editar OS ${editingOs.numero_os}` : 'Nova ordem de serviço'}
           onClick={() => setCreateOpen(false)}
         >
           <form
@@ -838,7 +1122,9 @@ export function ServiceOrdersView({
               <div className="flex items-center gap-2">
                 <ClipboardList className="h-4 w-4 text-[#9A5B13]" />
                 <h2 className="text-sm font-bold text-[#111418]">
-                  Nova Ordem de Serviço (OS {String(metrics.nextNumeroOs).padStart(2, '0')})
+                  {editingOs
+                    ? `Editar OS ${String(editingOs.numero_os).padStart(2, '0')} (ID #${editingOs.idOs})`
+                    : `Nova Ordem de Serviço (OS ${String(metrics.nextNumeroOs).padStart(2, '0')})`}
                 </h2>
               </div>
               <button
@@ -945,6 +1231,7 @@ export function ServiceOrdersView({
                     {clientCars.map((v) => (
                       <option key={v.idCarros} value={v.idCarros}>
                         {v.placa} · {[v.montadora, v.carro].filter(Boolean).join(' ')}
+                        {v.status?.toLowerCase() === 'inativo' ? ' (Inativo)' : ''}
                       </option>
                     ))}
                   </select>
@@ -952,6 +1239,14 @@ export function ServiceOrdersView({
                     <p className="text-[10.5px] text-[#6E7785]">
                       Nenhum veículo cadastrado para este cliente na tabela carros.
                     </p>
+                  )}
+                  {isSelectedVehicleInactive && (
+                    <div className="flex items-start gap-1.5 rounded-lg border border-[#EBD2B0] bg-[#FBF4EB] px-2.5 py-1.5 text-[11px] text-[#9A5B13]">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Veículo marcado como <strong>Inativo</strong> (vendido ou transferido). Confirme antes de emitir a OS.
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1014,8 +1309,8 @@ export function ServiceOrdersView({
                 </div>
               )}
 
-              {/* Dates & Status */}
-              <div className="grid gap-3 sm:grid-cols-4">
+              {/* Dates, Status, Guarantee & Technician */}
+              <div className="grid gap-3 sm:grid-cols-5">
                 <div>
                   <label className="mb-1 block font-semibold text-[#111418]">Data inicial *</label>
                   <input
@@ -1060,7 +1355,18 @@ export function ServiceOrdersView({
                     maxLength={45}
                     value={garantia}
                     onChange={(e) => setGarantia(e.target.value)}
-                    placeholder="Ex.: 90 dias, 1 ano"
+                    placeholder="Ex.: 90 dias"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#111418]">Técnico / Resp.</label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={tecnicoNome}
+                    onChange={(e) => setTecnicoNome(e.target.value)}
+                    placeholder="Nome do aplicador"
                     className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
                   />
                 </div>
@@ -1415,18 +1721,26 @@ export function ServiceOrdersView({
                     />
                     <span>Marcar como faturada</span>
                   </label>
-                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[#111418]">
-                    <input
-                      type="checkbox"
-                      checked={gerarLancamento}
-                      onChange={(e) => setGerarLancamento(e.target.checked)}
-                      className="h-4 w-4 accent-[#9A5B13]"
-                    />
-                    <span>Gerar lançamento financeiro automático</span>
-                  </label>
+                  {!editingOs ? (
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[#111418]">
+                      <input
+                        type="checkbox"
+                        checked={gerarLancamento}
+                        onChange={(e) => setGerarLancamento(e.target.checked)}
+                        className="h-4 w-4 accent-[#9A5B13]"
+                      />
+                      <span>Gerar lançamento financeiro automático</span>
+                    </label>
+                  ) : (
+                    <span className="text-[11px] text-[#6E7785]">
+                      {editingOs.lancamentos.length > 0
+                        ? `Vínculo financeiro: ${editingOs.lancamentos.length} lançamento(s)`
+                        : 'Use "Faturar OS" nos detalhes ou mude o status para Faturado para lançar no caixa.'}
+                    </span>
+                  )}
                 </div>
 
-                {gerarLancamento && (
+                {!editingOs && gerarLancamento && (
                   <select
                     value={formaPgto}
                     onChange={(e) => setFormaPgto(e.target.value)}
@@ -1456,7 +1770,121 @@ export function ServiceOrdersView({
                 disabled={saving}
                 className="h-9 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white hover:bg-[#232932] disabled:opacity-60"
               >
-                {saving ? 'Salvando...' : 'Criar Ordem de Serviço'}
+                {saving ? 'Salvando...' : editingOs ? 'Salvar alterações' : 'Criar Ordem de Serviço'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Billing Confirmation Modal */}
+      {billingTarget && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#111418]/60 p-3 backdrop-blur-[1px] sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Faturar OS ${billingTarget.numero_os}`}
+          onClick={() => setBillingTarget(null)}
+        >
+          <form
+            onSubmit={(e) => void handleConfirmBilling(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-xl border border-[#DCE0E6] bg-white shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#E3E6EC] bg-[#FAFBFD] px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-[#0E7A46]" />
+                <h2 className="text-sm font-bold text-[#111418]">
+                  Faturar OS {String(billingTarget.numero_os).padStart(2, '0')}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBillingTarget(null)}
+                aria-label="Fechar"
+                className="rounded-md p-1 text-[#525B67] hover:bg-[#E3E6EC]/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5 text-xs">
+              <div className="flex items-center justify-between rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-[#111418]">{billingTarget.clienteNome}</p>
+                  <p className="text-[11px] text-[#6E7785]">Valor líquido da OS</p>
+                </div>
+                <span className="font-mono text-base font-bold text-[#0E7A46] tabular-nums">
+                  {formatBRL(billingTarget.valorTotal)}
+                </span>
+              </div>
+
+              {!billingTarget.lancamentoId && billingTarget.valorTotal > 0 ? (
+                <>
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[#B7DFC9] bg-[#E7F3EC]/50 px-3 py-2 font-medium text-[#111418]">
+                    <input
+                      type="checkbox"
+                      checked={billingGerarLancamento}
+                      onChange={(e) => setBillingGerarLancamento(e.target.checked)}
+                      className="h-4 w-4 accent-[#0E7A46]"
+                    />
+                    <span>Gerar receita baixada automaticamente no Financeiro</span>
+                  </label>
+
+                  {billingGerarLancamento && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-semibold text-[#111418]">
+                          Forma de pagamento
+                        </label>
+                        <select
+                          value={billingFormaPgto}
+                          onChange={(e) => setBillingFormaPgto(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                        >
+                          {PAYMENT_METHODS.map((pm) => (
+                            <option key={pm} value={pm}>
+                              {pm}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-semibold text-[#111418]">
+                          Data do pagamento
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={billingDataPagamento}
+                          onChange={(e) => setBillingDataPagamento(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-[#525B67]">
+                  Confirma a atualização do status desta OS para <strong>Faturado</strong>?
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[#E3E6EC] bg-[#FAFBFD] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setBillingTarget(null)}
+                className="h-9 rounded-lg border border-[#DCE0E6] bg-white px-3.5 text-xs font-medium text-[#525B67] hover:bg-[#F0F2F5]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={billingSaving}
+                className="h-9 rounded-lg bg-[#0E7A46] px-4 text-xs font-semibold text-white hover:bg-[#0B6339] disabled:opacity-60"
+              >
+                {billingSaving ? 'Faturando...' : 'Confirmar faturamento'}
               </button>
             </div>
           </form>

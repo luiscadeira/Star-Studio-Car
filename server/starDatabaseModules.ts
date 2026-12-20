@@ -100,6 +100,58 @@ function diffDaysFromToday(isoDate: string): number | null {
   return Math.round((targetUtc - todayUtc) / 86400000);
 }
 
+function addMonthsToIso(isoDate: string, months: number): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m || months === 0) return isoDate;
+  const y = Number(m[1]);
+  const mon = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const targetMonthTotal = mon + months;
+  const targetYear = y + Math.floor(targetMonthTotal / 12);
+  const targetMonth = ((targetMonthTotal % 12) + 12) % 12;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function parseSqlDateTimeToMs(sqlDt: string | null | undefined): number | null {
+  if (!sqlDt) return null;
+  const m = String(sqlDt)
+    .trim()
+    .replace('T', ' ')
+    .match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  return Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6] ?? 0)
+  );
+}
+
+export interface AgendamentoConflictItem {
+  id: number;
+  clienteNome: string;
+  servicoNome: string;
+  veiculo: string;
+  placa: string;
+  data_hora_inicio: string;
+  data_hora_fim: string | null;
+  status: string;
+}
+
+export class AgendamentoConflictError extends Error {
+  public readonly conflicts: AgendamentoConflictItem[];
+
+  constructor(message: string, conflicts: AgendamentoConflictItem[]) {
+    super(message);
+    this.name = 'AgendamentoConflictError';
+    this.conflicts = conflicts;
+  }
+}
+
 export interface DbEmitente {
   id: number;
   nome: string;
@@ -146,7 +198,7 @@ export class StarStudioModules {
 
     const carros = db
       .prepare(`
-        SELECT idCarros, idClientes, carro, placa, montadora, cor, anoModelo, tipo, bancoCouro
+        SELECT idCarros, idClientes, carro, placa, montadora, cor, anoModelo, tipo, bancoCouro, status
         FROM carros
         ORDER BY idCarros DESC
       `)
@@ -154,7 +206,7 @@ export class StarStudioModules {
 
     const servicos = db
       .prepare(`
-        SELECT idServicos, nome, descricao, preco, manutencao_obrigatoria, intervalos_meses
+        SELECT idServicos, nome, descricao, preco, preco_pix, categoria, duracao_min, ativo, manutencao_obrigatoria, intervalos_meses, tags
         FROM servicos
         ORDER BY nome COLLATE NOCASE ASC
       `)
@@ -187,15 +239,24 @@ export class StarStudioModules {
         anoModelo: String(v.anoModelo ?? ''),
         tipo: String(v.tipo ?? ''),
         bancoCouro: String(v.bancoCouro || 'Não'),
+        status: String(v.status || 'Ativo'),
       })),
-      servicos: servicos.map((s) => ({
-        idServicos: Number(s.idServicos),
-        nome: String(s.nome ?? ''),
-        descricao: String(s.descricao ?? ''),
-        preco: Number(s.preco ?? 0),
-        manutencao_obrigatoria: Number(s.manutencao_obrigatoria ?? 0) === 1,
-        intervalos_meses: String(s.intervalos_meses ?? ''),
-      })),
+      servicos: servicos.map((s) => {
+        const preco = Number(s.preco ?? 0);
+        const rawPix = s.preco_pix !== null && s.preco_pix !== undefined ? Number(s.preco_pix) : null;
+        return {
+          idServicos: Number(s.idServicos),
+          nome: String(s.nome ?? ''),
+          descricao: String(s.descricao ?? ''),
+          preco,
+          preco_pix: rawPix !== null && Number.isFinite(rawPix) ? rawPix : Number((preco * 0.9).toFixed(2)),
+          categoria: String(s.categoria || s.tags || 'Lavagem').trim() || 'Lavagem',
+          duracao_min: Math.max(10, Math.trunc(Number(s.duracao_min ?? 60) || 60)),
+          ativo: Number(s.ativo ?? 1) === 1,
+          manutencao_obrigatoria: Number(s.manutencao_obrigatoria ?? 0) === 1,
+          intervalos_meses: String(s.intervalos_meses ?? ''),
+        };
+      }),
       produtos: produtos.map((p) => ({
         idProdutos: Number(p.idProdutos),
         descricao: String(p.descricao ?? ''),
@@ -636,6 +697,7 @@ export class StarStudioModules {
     search?: string;
     tipo?: string;
     bancoCouro?: string;
+    status?: string;
     sort?: string;
     dir?: string;
   }) {
@@ -692,13 +754,15 @@ export class StarStudioModules {
       chassi: String(r.chassi ?? ''),
       municipio: String(r.municipio ?? ''),
       uf: String(r.uf ?? ''),
-      status: String(r.status ?? ''),
+      status: String(r.status || 'Ativo'),
       bancoCouro: String(r.bancoCouro || 'Não'),
       dataCadastro: r.dataCadastro ? String(r.dataCadastro) : null,
       dataAlteracao: r.dataAlteracao ? String(r.dataAlteracao) : null,
       osCount: Number(r.osCount ?? 0),
       lastOsDate: r.lastOsDate ? String(r.lastOsDate) : null,
     }));
+
+    const isInactiveVehicle = (s: string) => s.trim().toLowerCase() === 'inativo';
 
     const metrics = {
       total: all.length,
@@ -707,17 +771,22 @@ export class StarStudioModules {
       outros: all.filter((v) => !['carro', 'moto'].includes(v.tipo.toLowerCase())).length,
       comCouro: all.filter((v) => v.bancoCouro.toLowerCase() === 'sim').length,
       comOs: all.filter((v) => v.osCount > 0).length,
+      ativos: all.filter((v) => !isInactiveVehicle(v.status)).length,
+      inativos: all.filter((v) => isInactiveVehicle(v.status)).length,
     };
 
     const q = normSearch(params.search || '');
     const qAlnum = (params.search || '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
     const tipoFilter = (params.tipo || 'todos').toLowerCase();
     const couroFilter = (params.bancoCouro || 'todos').toLowerCase();
+    const statusFilter = (params.status || 'todos').toLowerCase();
 
     const filtered = all.filter((v) => {
       if (tipoFilter !== 'todos' && v.tipo.toLowerCase() !== tipoFilter) return false;
       if (couroFilter === 'sim' && v.bancoCouro.toLowerCase() !== 'sim') return false;
       if (couroFilter === 'nao' && v.bancoCouro.toLowerCase() === 'sim') return false;
+      if (statusFilter === 'ativo' && isInactiveVehicle(v.status)) return false;
+      if (statusFilter === 'inativo' && !isInactiveVehicle(v.status)) return false;
       if (!q) return true;
       const plateClean = v.placa.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
       return (
@@ -758,6 +827,7 @@ export class StarStudioModules {
     const now = nowDateTimeSQL();
     const tipo = cleanStr(input.tipo, 20) || 'Carro';
     const bancoCouro = cleanStr(input.bancoCouro, 3) === 'Sim' ? 'Sim' : 'Não';
+    const status = cleanStr(input.status, 100) || 'Ativo';
 
     const res = db
       .prepare(`
@@ -779,7 +849,7 @@ export class StarStudioModules {
         cleanStr(input.chassi, 50).toUpperCase(),
         cleanStr(input.municipio, 50),
         cleanStr(input.uf, 2).toUpperCase(),
-        cleanStr(input.status, 100),
+        status,
         now,
         now,
         bancoCouro
@@ -832,7 +902,7 @@ export class StarStudioModules {
       cleanStr(input.chassi, 50).toUpperCase(),
       cleanStr(input.municipio, 50),
       cleanStr(input.uf, 2).toUpperCase(),
-      cleanStr(input.status, 100),
+      cleanStr(input.status, 100) || 'Ativo',
       bancoCouro,
       nowDateTimeSQL(),
       idCarros
@@ -931,7 +1001,40 @@ export class StarStudioModules {
     return { products: filtered, metrics };
   }
 
-  public createProduct(input: Record<string, unknown>) {
+  private logStockMovement(
+    db: DatabaseSync,
+    entry: {
+      produtos_id: number;
+      tipo: 'entrada' | 'saida' | 'ajuste' | 'baixa_os' | 'estorno_os';
+      quantidade: number;
+      saldo_anterior: number;
+      saldo_posterior: number;
+      os_id?: number | null;
+      fornecedor?: string;
+      motivo?: string;
+      usuario?: string;
+    }
+  ): void {
+    db.prepare(`
+      INSERT INTO estoque_movimentacoes (
+        produtos_id, tipo, quantidade, saldo_anterior, saldo_posterior,
+        os_id, fornecedor, motivo, usuario, data_hora
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      entry.produtos_id,
+      entry.tipo,
+      Math.trunc(entry.quantidade),
+      Math.trunc(entry.saldo_anterior),
+      Math.trunc(entry.saldo_posterior),
+      entry.os_id ?? null,
+      cleanStr(entry.fornecedor ?? '', 120),
+      cleanStr(entry.motivo ?? '', 255),
+      cleanStr(entry.usuario ?? '', 100),
+      nowDateTimeSQL()
+    );
+  }
+
+  public createProduct(input: Record<string, unknown>, actorName = 'Sistema') {
     const db = this.getDb();
     const descricao = cleanStr(input.descricao, 80);
     if (!descricao) throw new Error('Informe a descrição do produto.');
@@ -960,11 +1063,29 @@ export class StarStudioModules {
         saida
       );
 
-    return { idProdutos: Number(res.lastInsertRowid) };
+    const newId = Number(res.lastInsertRowid);
+    if (estoque > 0) {
+      this.logStockMovement(db, {
+        produtos_id: newId,
+        tipo: 'entrada',
+        quantidade: estoque,
+        saldo_anterior: 0,
+        saldo_posterior: estoque,
+        motivo: 'Saldo inicial de cadastro',
+        usuario: actorName,
+      });
+    }
+
+    return { idProdutos: newId };
   }
 
-  public updateProduct(idProdutos: number, input: Record<string, unknown>) {
+  public updateProduct(idProdutos: number, input: Record<string, unknown>, actorName = 'Sistema') {
     const db = this.getDb();
+    const cur = db
+      .prepare('SELECT estoque FROM produtos WHERE idProdutos = ?')
+      .get(idProdutos) as { estoque: number } | undefined;
+    if (!cur) throw new Error('Produto não encontrado.');
+
     const descricao = cleanStr(input.descricao, 80);
     if (!descricao) throw new Error('Informe a descrição do produto.');
 
@@ -975,38 +1096,224 @@ export class StarStudioModules {
     const entrada = input.entrada === false ? 0 : 1;
     const saida = input.saida === false ? 0 : 1;
 
-    const res = db
-      .prepare(`
-        UPDATE produtos SET
-          codDeBarra = ?, descricao = ?, unidade = ?, precoCompra = ?, precoVenda = ?,
-          estoque = ?, estoqueMinimo = ?, entrada = ?, saida = ?
-        WHERE idProdutos = ?
-      `)
-      .run(
-        cleanStr(input.codDeBarra, 70),
-        descricao,
-        cleanStr(input.unidade, 10).toUpperCase() || 'UNID',
-        precoCompra,
-        precoVenda,
-        estoque,
-        estoqueMinimo,
-        entrada,
-        saida,
-        idProdutos
-      );
-    if (res.changes === 0) throw new Error('Produto não encontrado.');
+    db.prepare(`
+      UPDATE produtos SET
+        codDeBarra = ?, descricao = ?, unidade = ?, precoCompra = ?, precoVenda = ?,
+        estoque = ?, estoqueMinimo = ?, entrada = ?, saida = ?
+      WHERE idProdutos = ?
+    `).run(
+      cleanStr(input.codDeBarra, 70),
+      descricao,
+      cleanStr(input.unidade, 10).toUpperCase() || 'UNID',
+      precoCompra,
+      precoVenda,
+      estoque,
+      estoqueMinimo,
+      entrada,
+      saida,
+      idProdutos
+    );
+
+    const prevStock = Math.trunc(Number(cur.estoque ?? 0));
+    if (prevStock !== estoque) {
+      this.logStockMovement(db, {
+        produtos_id: idProdutos,
+        tipo: 'ajuste',
+        quantidade: Math.abs(estoque - prevStock),
+        saldo_anterior: prevStock,
+        saldo_posterior: estoque,
+        motivo: 'Edição direta do cadastro do produto',
+        usuario: actorName,
+      });
+    }
     return { ok: true };
   }
 
-  public adjustProductStock(idProdutos: number, delta: number) {
+  public adjustProductStock(
+    idProdutos: number,
+    delta: number,
+    actorName = 'Sistema',
+    motivo = ''
+  ) {
     const db = this.getDb();
     const cur = db
       .prepare('SELECT estoque FROM produtos WHERE idProdutos = ?')
       .get(idProdutos) as { estoque: number } | undefined;
     if (!cur) throw new Error('Produto não encontrado.');
-    const next = Math.max(0, cur.estoque + Math.trunc(delta));
+    const prev = Math.trunc(Number(cur.estoque ?? 0));
+    const intDelta = Math.trunc(delta);
+    const next = Math.max(0, prev + intDelta);
     db.prepare('UPDATE produtos SET estoque = ? WHERE idProdutos = ?').run(next, idProdutos);
+    if (prev !== next) {
+      this.logStockMovement(db, {
+        produtos_id: idProdutos,
+        tipo: next > prev ? 'entrada' : 'saida',
+        quantidade: Math.abs(next - prev),
+        saldo_anterior: prev,
+        saldo_posterior: next,
+        motivo: motivo || (next > prev ? 'Ajuste rápido (+)' : 'Ajuste rápido (-)'),
+        usuario: actorName,
+      });
+    }
     return { ok: true, estoque: next };
+  }
+
+  public registerProductMovement(
+    idProdutos: number,
+    input: Record<string, unknown>,
+    actorName = 'Sistema'
+  ) {
+    const db = this.getDb();
+    const prod = db
+      .prepare('SELECT idProdutos, descricao, unidade, precoCompra, estoque FROM produtos WHERE idProdutos = ?')
+      .get(idProdutos) as
+      | { idProdutos: number; descricao: string; unidade: string; precoCompra: number | null; estoque: number }
+      | undefined;
+    if (!prod) throw new Error('Produto não encontrado.');
+
+    const rawTipo = cleanStr(input.tipo, 20).toLowerCase();
+    if (!['entrada', 'saida', 'ajuste'].includes(rawTipo)) {
+      throw new Error('Tipo de movimentação inválido.');
+    }
+    const tipo = rawTipo as 'entrada' | 'saida' | 'ajuste';
+    const qty = Math.trunc(safeNum(input.quantidade, 0));
+    const prev = Math.trunc(Number(prod.estoque ?? 0));
+    const fornecedor = cleanStr(input.fornecedor, 120);
+    const motivo = cleanStr(input.motivo, 255);
+
+    let next = prev;
+    let movedQty = qty;
+    if (tipo === 'entrada') {
+      if (qty <= 0) throw new Error('Informe uma quantidade maior que zero para entrada.');
+      next = prev + qty;
+    } else if (tipo === 'saida') {
+      if (qty <= 0) throw new Error('Informe uma quantidade maior que zero para saída.');
+      if (qty > prev) {
+        throw new Error(`Estoque insuficiente (${prev} ${prod.unidade || 'UNID'} disponível).`);
+      }
+      next = prev - qty;
+    } else {
+      if (qty < 0) throw new Error('O novo saldo de estoque não pode ser negativo.');
+      next = qty;
+      movedQty = Math.abs(next - prev);
+    }
+
+    const newPrecoCompra =
+      input.precoCompra !== undefined && input.precoCompra !== null && input.precoCompra !== ''
+        ? Math.max(0, Number(safeNum(input.precoCompra, 0).toFixed(2)))
+        : null;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      if (tipo === 'entrada' && newPrecoCompra !== null && newPrecoCompra > 0) {
+        db.prepare('UPDATE produtos SET estoque = ?, precoCompra = ? WHERE idProdutos = ?').run(
+          next,
+          newPrecoCompra,
+          idProdutos
+        );
+      } else {
+        db.prepare('UPDATE produtos SET estoque = ? WHERE idProdutos = ?').run(next, idProdutos);
+      }
+
+      this.logStockMovement(db, {
+        produtos_id: idProdutos,
+        tipo,
+        quantidade: movedQty,
+        saldo_anterior: prev,
+        saldo_posterior: next,
+        fornecedor,
+        motivo:
+          motivo ||
+          (tipo === 'entrada'
+            ? fornecedor
+              ? `Compra / Entrada (${fornecedor})`
+              : 'Entrada de estoque'
+            : tipo === 'saida'
+              ? 'Saída / Consumo interno'
+              : 'Ajuste de inventário'),
+        usuario: actorName,
+      });
+
+      let lancamentoId: number | null = null;
+      if (tipo === 'entrada' && input.gerarDespesa === true) {
+        const unitCost = newPrecoCompra ?? Number(prod.precoCompra ?? 0);
+        const totalCost = Number((unitCost * qty).toFixed(2));
+        if (totalCost > 0) {
+          const today = new Date().toISOString().slice(0, 10);
+          const venc = safeDate(input.data_vencimento) || today;
+          const baixado = input.baixado === true ? 1 : 0;
+          const lRes = db
+            .prepare(`
+              INSERT INTO lancamentos (
+                descricao, valor, desconto, valor_desconto, tipo_desconto,
+                data_vencimento, data_pagamento, baixado, cliente_fornecedor,
+                forma_pgto, tipo, observacoes, clientes_id, categoria
+              ) VALUES (?, ?, 0, 0, '', ?, ?, ?, ?, ?, 'despesa', ?, NULL, 'Produtos / Insumos')
+            `)
+            .run(
+              `Compra estoque: ${prod.descricao} (${qty} ${prod.unidade || 'UNID'})`,
+              totalCost,
+              venc,
+              baixado === 1 ? venc : null,
+              baixado,
+              fornecedor || 'Fornecedor',
+              cleanStr(input.forma_pgto, 100) || 'Pix',
+              motivo
+            );
+          lancamentoId = Number(lRes.lastInsertRowid);
+        }
+      }
+
+      db.exec('COMMIT;');
+      return { ok: true, estoque: next, lancamentoId };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public listProductMovements(idProdutos: number) {
+    const db = this.getDb();
+    const prod = db
+      .prepare('SELECT idProdutos, descricao, unidade, estoque, estoqueMinimo, precoCompra FROM produtos WHERE idProdutos = ?')
+      .get(idProdutos) as Record<string, unknown> | undefined;
+    if (!prod) throw new Error('Produto não encontrado.');
+
+    const rows = db
+      .prepare(`
+        SELECT m.*, o.numero_os
+        FROM estoque_movimentacoes m
+        LEFT JOIN os o ON o.idOs = m.os_id
+        WHERE m.produtos_id = ?
+        ORDER BY m.id DESC
+        LIMIT 120
+      `)
+      .all(idProdutos) as Array<Record<string, unknown>>;
+
+    return {
+      product: {
+        idProdutos: Number(prod.idProdutos),
+        descricao: String(prod.descricao ?? ''),
+        unidade: String(prod.unidade || 'UNID'),
+        estoque: Math.trunc(Number(prod.estoque ?? 0)),
+        estoqueMinimo: Math.trunc(Number(prod.estoqueMinimo ?? 0)),
+        precoCompra: Number(prod.precoCompra ?? 0),
+      },
+      movements: rows.map((r) => ({
+        id: Number(r.id),
+        produtos_id: Number(r.produtos_id),
+        tipo: String(r.tipo ?? ''),
+        quantidade: Number(r.quantidade ?? 0),
+        saldo_anterior: Number(r.saldo_anterior ?? 0),
+        saldo_posterior: Number(r.saldo_posterior ?? 0),
+        os_id: r.os_id !== null && r.os_id !== undefined ? Number(r.os_id) : null,
+        numero_os: r.numero_os !== null && r.numero_os !== undefined ? Number(r.numero_os) : null,
+        fornecedor: String(r.fornecedor ?? ''),
+        motivo: String(r.motivo ?? ''),
+        usuario: String(r.usuario ?? ''),
+        data_hora: String(r.data_hora ?? ''),
+      })),
+    };
   }
 
   public deleteProduct(idProdutos: number) {
@@ -1042,7 +1349,10 @@ export class StarStudioModules {
           s.preco AS servicoPreco,
           car.carro AS veiculo,
           car.placa AS placa,
-          car.cor AS cor
+          car.cor AS cor,
+          car.status AS carroStatus,
+          (SELECT o.idOs FROM os o WHERE o.agendamento_id = a.id ORDER BY o.idOs DESC LIMIT 1) AS osId,
+          (SELECT o.numero_os FROM os o WHERE o.agendamento_id = a.id ORDER BY o.idOs DESC LIMIT 1) AS osNumero
         FROM agendamentos a
         LEFT JOIN clientes c ON c.idClientes = a.cliente_id
         LEFT JOIN servicos s ON s.idServicos = a.servico_id
@@ -1064,6 +1374,9 @@ export class StarStudioModules {
       veiculo: String(r.veiculo ?? ''),
       placa: String(r.placa ?? ''),
       cor: String(r.cor ?? ''),
+      carroStatus: String(r.carroStatus || 'Ativo'),
+      osId: r.osId !== null && r.osId !== undefined ? Number(r.osId) : null,
+      osNumero: r.osNumero !== null && r.osNumero !== undefined ? Number(r.osNumero) : null,
       data_hora_inicio: r.data_hora_inicio ? String(r.data_hora_inicio) : null,
       data_hora_fim: r.data_hora_fim ? String(r.data_hora_fim) : null,
       status: String(r.status || 'pendente'),
@@ -1099,6 +1412,59 @@ export class StarStudioModules {
     return { agendamentos: filtered, metrics };
   }
 
+  public findAgendamentoConflicts(
+    startSql: string,
+    endSql: string,
+    excludeId?: number
+  ): AgendamentoConflictItem[] {
+    const startMs = parseSqlDateTimeToMs(startSql);
+    if (startMs === null) return [];
+    const parsedEnd = parseSqlDateTimeToMs(endSql);
+    const endMs = parsedEnd !== null && parsedEnd > startMs ? parsedEnd : startMs + 60 * 60 * 1000;
+
+    const rows = this.getDb()
+      .prepare(`
+        SELECT
+          a.id, a.data_hora_inicio, a.data_hora_fim, a.status,
+          c.nomeCliente,
+          s.nome AS servicoNome,
+          car.carro AS veiculo,
+          car.placa AS placa
+        FROM agendamentos a
+        LEFT JOIN clientes c ON c.idClientes = a.cliente_id
+        LEFT JOIN servicos s ON s.idServicos = a.servico_id
+        LEFT JOIN carros car ON car.idCarros = a.carro_id
+        WHERE LOWER(TRIM(COALESCE(a.status, 'pendente'))) IN ('pendente', 'confirmado')
+          AND COALESCE(a.data_hora_inicio, '') <> ''
+          ${excludeId ? 'AND a.id <> ?' : ''}
+      `)
+      .all(...(excludeId ? [excludeId] : [])) as Array<Record<string, unknown>>;
+
+    const conflicts: AgendamentoConflictItem[] = [];
+    for (const r of rows) {
+      const rStartStr = String(r.data_hora_inicio ?? '');
+      const rEndStr = r.data_hora_fim ? String(r.data_hora_fim) : null;
+      const rStartMs = parseSqlDateTimeToMs(rStartStr);
+      if (rStartMs === null) continue;
+      const parsedREnd = parseSqlDateTimeToMs(rEndStr);
+      const rEndMs = parsedREnd !== null && parsedREnd > rStartMs ? parsedREnd : rStartMs + 60 * 60 * 1000;
+
+      if (startMs < rEndMs && endMs > rStartMs) {
+        conflicts.push({
+          id: Number(r.id),
+          clienteNome: String(r.nomeCliente ?? 'Cliente'),
+          servicoNome: String(r.servicoNome ?? 'Serviço'),
+          veiculo: String(r.veiculo ?? ''),
+          placa: String(r.placa ?? ''),
+          data_hora_inicio: rStartStr,
+          data_hora_fim: rEndStr,
+          status: String(r.status || 'pendente'),
+        });
+      }
+    }
+    return conflicts;
+  }
+
   public createAgendamento(input: Record<string, unknown>) {
     const db = this.getDb();
     const clienteId = Math.trunc(safeNum(input.cliente_id, 0));
@@ -1114,14 +1480,32 @@ export class StarStudioModules {
     if (!db.prepare('SELECT 1 FROM servicos WHERE idServicos = ?').get(servicoId)) {
       throw new Error('Selecione um serviço válido.');
     }
+    if (carroId && !db.prepare('SELECT 1 FROM carros WHERE idCarros = ?').get(carroId)) {
+      throw new Error('Veículo selecionado não foi encontrado.');
+    }
 
     const inicio = safeDateTime(input.data_hora_inicio);
-    const fim = safeDateTime(input.data_hora_fim) || inicio;
+    const parsedFim = safeDateTime(input.data_hora_fim);
     if (!inicio) throw new Error('Informe data e hora de início.');
+    if (parsedFim && parsedFim < inicio) {
+      throw new Error('A data e hora de término não pode ser anterior ao início.');
+    }
+    const fim = parsedFim || inicio;
 
     const allowedStatus = new Set(['pendente', 'confirmado', 'concluido', 'cancelado']);
     const rawStatus = cleanStr(input.status, 20).toLowerCase();
     const status = allowedStatus.has(rawStatus) ? rawStatus : 'pendente';
+
+    if ((status === 'pendente' || status === 'confirmado') && input.forcarConflito !== true) {
+      const conflicts = this.findAgendamentoConflicts(inicio, fim);
+      if (conflicts.length > 0) {
+        throw new AgendamentoConflictError(
+          `Conflito de horário com ${conflicts.length} agendamento(s) ativo(s).`,
+          conflicts
+        );
+      }
+    }
+
     const now = nowDateTimeSQL();
 
     const res = db
@@ -1162,14 +1546,31 @@ export class StarStudioModules {
     if (!db.prepare('SELECT 1 FROM servicos WHERE idServicos = ?').get(servicoId)) {
       throw new Error('Selecione um serviço válido.');
     }
+    if (carroId && !db.prepare('SELECT 1 FROM carros WHERE idCarros = ?').get(carroId)) {
+      throw new Error('Veículo selecionado não foi encontrado.');
+    }
 
     const inicio = safeDateTime(input.data_hora_inicio);
-    const fim = safeDateTime(input.data_hora_fim) || inicio;
+    const parsedFim = safeDateTime(input.data_hora_fim);
     if (!inicio) throw new Error('Informe data e hora de início.');
+    if (parsedFim && parsedFim < inicio) {
+      throw new Error('A data e hora de término não pode ser anterior ao início.');
+    }
+    const fim = parsedFim || inicio;
 
     const allowedStatus = new Set(['pendente', 'confirmado', 'concluido', 'cancelado']);
     const rawStatus = cleanStr(input.status, 20).toLowerCase();
     const status = allowedStatus.has(rawStatus) ? rawStatus : 'pendente';
+
+    if ((status === 'pendente' || status === 'confirmado') && input.forcarConflito !== true) {
+      const conflicts = this.findAgendamentoConflicts(inicio, fim, id);
+      if (conflicts.length > 0) {
+        throw new AgendamentoConflictError(
+          `Conflito de horário com ${conflicts.length} agendamento(s) ativo(s).`,
+          conflicts
+        );
+      }
+    }
 
     db.prepare(`
       UPDATE agendamentos SET
@@ -1199,6 +1600,82 @@ export class StarStudioModules {
       .run(status, nowDateTimeSQL(), id);
     if (res.changes === 0) throw new Error('Agendamento não encontrado.');
     return { ok: true, status };
+  }
+
+  public convertAgendamentoToOs(id: number, actorName = 'Sistema') {
+    const db = this.getDb();
+    const ag = db
+      .prepare(`
+        SELECT a.*, s.nome AS servicoNome, s.preco AS servicoPreco, s.manutencao_obrigatoria, s.intervalos_meses
+        FROM agendamentos a
+        LEFT JOIN servicos s ON s.idServicos = a.servico_id
+        WHERE a.id = ?
+      `)
+      .get(id) as Record<string, unknown> | undefined;
+    if (!ag) throw new Error('Agendamento não encontrado.');
+    if (String(ag.status || '').toLowerCase() === 'cancelado') {
+      throw new Error('Não é possível converter um agendamento cancelado em OS.');
+    }
+
+    const existingOs = db
+      .prepare('SELECT idOs, numero_os FROM os WHERE agendamento_id = ? LIMIT 1')
+      .get(id) as { idOs: number; numero_os: number | null } | undefined;
+    if (existingOs) {
+      throw new Error(
+        `Este agendamento já gerou a OS ${String(existingOs.numero_os ?? existingOs.idOs).padStart(2, '0')}.`
+      );
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const rawIni = ag.data_hora_inicio ? String(ag.data_hora_inicio).slice(0, 10) : '';
+    const dataInicial = /^\d{4}-\d{2}-\d{2}$/.test(rawIni) ? rawIni : today;
+
+    const manut = Number(ag.manutencao_obrigatoria ?? 0) === 1;
+    const monthsMatch = String(ag.intervalos_meses ?? '').match(/\d+/);
+    const qtdMeses = manut && monthsMatch ? Math.max(0, Number.parseInt(monthsMatch[0], 10)) : 0;
+    let proximaManut: string | null = null;
+    if (qtdMeses > 0) {
+      const candidate = addMonthsToIso(dataInicial, qtdMeses);
+      const currentYear = new Date().getFullYear();
+      if (Number(candidate.slice(0, 4)) >= currentYear) {
+        proximaManut = candidate;
+      }
+    }
+
+    const created = this.createOs(
+      {
+        clientes_id: Number(ag.cliente_id),
+        idCarros: ag.carro_id ? Number(ag.carro_id) : 0,
+        agendamento_id: id,
+        dataInicial,
+        status: 'Aberto',
+        observacoes: String(ag.observacoes ?? ''),
+        quantidade_meses: qtdMeses > 0 ? qtdMeses : null,
+        proxima_data_manutencao: proximaManut,
+        servicos: [
+          {
+            servicos_id: Number(ag.servico_id),
+            servico: String(ag.servicoNome ?? ''),
+            quantidade: 1,
+            preco: Number(ag.servicoPreco ?? 0),
+          },
+        ],
+      },
+      actorName
+    );
+
+    db.prepare('UPDATE agendamentos SET status = ?, atualizado_em = ? WHERE id = ?').run(
+      'concluido',
+      nowDateTimeSQL(),
+      id
+    );
+
+    return {
+      ok: true,
+      idOs: created.idOs,
+      numero_os: created.numero_os,
+      stockWarnings: created.stockWarnings,
+    };
   }
 
   public deleteAgendamento(id: number) {
@@ -1745,6 +2222,9 @@ export class StarStudioModules {
           o.tipo_desconto,
           o.clientes_id,
           o.idCarros,
+          o.lancamento,
+          o.tecnico_nome,
+          o.estoque_baixado,
           o.proxima_data_manutencao,
           c.numero_cadastro,
           c.nomeCliente,
@@ -1781,14 +2261,16 @@ export class StarStudioModules {
 
     const prodCostRows = db
       .prepare(`
-        SELECT os_id, COALESCE(SUM(subTotal), 0) AS custoInsumos
+        SELECT os_id, COUNT(*) AS qtdItens, COALESCE(SUM(subTotal), 0) AS custoInsumos
         FROM produtos_os
         GROUP BY os_id
       `)
-      .all() as Array<{ os_id: number; custoInsumos: number }>;
+      .all() as Array<{ os_id: number; qtdItens: number; custoInsumos: number }>;
     const costByOs = new Map<number, number>();
+    const prodCountByOs = new Map<number, number>();
     for (const pr of prodCostRows) {
       costByOs.set(Number(pr.os_id), Number(pr.custoInsumos ?? 0));
+      prodCountByOs.set(Number(pr.os_id), Number(pr.qtdItens ?? 0));
     }
 
     const osSeqRow = db
@@ -1816,6 +2298,10 @@ export class StarStudioModules {
         garantia: String(r.garantia ?? ''),
         status,
         faturado: Number(r.faturado) === 1,
+        lancamentoId: r.lancamento !== null && r.lancamento !== undefined ? Number(r.lancamento) : null,
+        tecnicoNome: String(r.tecnico_nome ?? ''),
+        estoqueBaixado: Number(r.estoque_baixado ?? 0) === 1,
+        produtosCount: prodCountByOs.get(idOs) ?? 0,
         valorTotal,
         custoInsumos,
         margemOs: Number((valorTotal - custoInsumos).toFixed(2)),
@@ -1870,6 +2356,7 @@ export class StarStudioModules {
         String(o.idOs) === q ||
         String(o.clienteNumeroCadastro) === q ||
         normSearch(o.clienteNome).includes(q) ||
+        normSearch(o.tecnicoNome).includes(q) ||
         normSearch(o.veiculo).includes(q) ||
         o.placa.toLowerCase().includes(q) ||
         (qAlnum.length >= 2 && plateClean.includes(qAlnum)) ||
@@ -1907,8 +2394,18 @@ export class StarStudioModules {
     db: DatabaseSync,
     osId: number,
     services: Array<{ servicos_id: number; quantidade: number }>,
-    extraProducts: Array<{ produtos_id: number; quantidade: number }> = []
-  ): number {
+    extraProducts: Array<{ produtos_id: number; quantidade: number }> = [],
+    actorName = 'Sistema'
+  ): {
+    consumedCount: number;
+    stockWarnings: Array<{
+      produtos_id: number;
+      descricao: string;
+      unidade: string;
+      necessario: number;
+      disponivel: number;
+    }>;
+  } {
     const qtyByProd = new Map<number, number>();
 
     const recipeStmt = db.prepare(`
@@ -1939,37 +2436,127 @@ export class StarStudioModules {
       }
     }
 
-    if (qtyByProd.size === 0) return 0;
+    if (qtyByProd.size === 0) return { consumedCount: 0, stockWarnings: [] };
+
+    const osRow = db
+      .prepare('SELECT numero_os FROM os WHERE idOs = ?')
+      .get(osId) as { numero_os: number | null } | undefined;
+    const osCode = `OS ${String(osRow?.numero_os ?? osId).padStart(2, '0')}`;
 
     const prodStmt = db.prepare(
-      'SELECT idProdutos, descricao, precoCompra, precoVenda, estoque FROM produtos WHERE idProdutos = ?'
+      'SELECT idProdutos, descricao, unidade, precoCompra, precoVenda, estoque FROM produtos WHERE idProdutos = ?'
     );
     const insProdOs = db.prepare(`
       INSERT INTO produtos_os (quantidade, descricao, preco, os_id, produtos_id, subTotal)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
-    const updStock = db.prepare('UPDATE produtos SET estoque = MAX(0, estoque - ?) WHERE idProdutos = ?');
+    const updStock = db.prepare('UPDATE produtos SET estoque = ? WHERE idProdutos = ?');
 
     let consumedCount = 0;
+    const stockWarnings: Array<{
+      produtos_id: number;
+      descricao: string;
+      unidade: string;
+      necessario: number;
+      disponivel: number;
+    }> = [];
+
     for (const [pid, rawQty] of qtyByProd.entries()) {
       const prod = prodStmt.get(pid) as
-        | { idProdutos: number; descricao: string; precoCompra: number | null; precoVenda: number; estoque: number }
+        | {
+            idProdutos: number;
+            descricao: string;
+            unidade: string;
+            precoCompra: number | null;
+            precoVenda: number;
+            estoque: number;
+          }
         | undefined;
       if (!prod) continue;
       const unitQty = Math.max(1, Math.round(rawQty));
+      const prevStock = Math.trunc(Number(prod.estoque ?? 0));
+      if (prevStock < unitQty) {
+        stockWarnings.push({
+          produtos_id: pid,
+          descricao: prod.descricao,
+          unidade: prod.unidade || 'UNID',
+          necessario: unitQty,
+          disponivel: prevStock,
+        });
+      }
+      const nextStock = Math.max(0, prevStock - unitQty);
       const unitCost =
         prod.precoCompra !== null && Number(prod.precoCompra) > 0
           ? Number(prod.precoCompra)
           : Number(prod.precoVenda ?? 0);
       const subTotal = Number((unitCost * rawQty).toFixed(2));
       insProdOs.run(unitQty, prod.descricao, Number(unitCost.toFixed(2)), osId, pid, subTotal);
-      updStock.run(unitQty, pid);
+      updStock.run(nextStock, pid);
+      this.logStockMovement(db, {
+        produtos_id: pid,
+        tipo: 'baixa_os',
+        quantidade: unitQty,
+        saldo_anterior: prevStock,
+        saldo_posterior: nextStock,
+        os_id: osId,
+        motivo: `Baixa automática na ${osCode}`,
+        usuario: actorName,
+      });
       consumedCount++;
     }
-    return consumedCount;
+
+    if (consumedCount > 0) {
+      db.prepare('UPDATE os SET estoque_baixado = 1 WHERE idOs = ?').run(osId);
+    }
+    return { consumedCount, stockWarnings };
   }
 
-  public createOs(input: Record<string, unknown>) {
+  private restoreOsStock(
+    db: DatabaseSync,
+    osId: number,
+    motivoPrefix: string,
+    actorName = 'Sistema'
+  ): number {
+    const osRow = db
+      .prepare('SELECT idOs, numero_os, estoque_baixado FROM os WHERE idOs = ?')
+      .get(osId) as { idOs: number; numero_os: number | null; estoque_baixado: number } | undefined;
+    if (!osRow || Number(osRow.estoque_baixado ?? 0) !== 1) return 0;
+
+    const poRows = db
+      .prepare('SELECT produtos_id, quantidade FROM produtos_os WHERE os_id = ?')
+      .all(osId) as Array<{ produtos_id: number; quantidade: number }>;
+
+    const prodStmt = db.prepare('SELECT estoque FROM produtos WHERE idProdutos = ?');
+    const updStock = db.prepare('UPDATE produtos SET estoque = ? WHERE idProdutos = ?');
+    const osCode = `OS ${String(osRow.numero_os ?? osId).padStart(2, '0')}`;
+
+    let restored = 0;
+    for (const po of poRows) {
+      const pid = Number(po.produtos_id);
+      const qty = Math.max(0, Math.trunc(Number(po.quantidade ?? 0)));
+      if (pid <= 0 || qty <= 0) continue;
+      const prod = prodStmt.get(pid) as { estoque: number } | undefined;
+      if (!prod) continue;
+      const prev = Math.trunc(Number(prod.estoque ?? 0));
+      const next = prev + qty;
+      updStock.run(next, pid);
+      this.logStockMovement(db, {
+        produtos_id: pid,
+        tipo: 'estorno_os',
+        quantidade: qty,
+        saldo_anterior: prev,
+        saldo_posterior: next,
+        os_id: osId,
+        motivo: `${motivoPrefix} ${osCode}`,
+        usuario: actorName,
+      });
+      restored++;
+    }
+    db.prepare('UPDATE os SET estoque_baixado = 0 WHERE idOs = ?').run(osId);
+    return restored;
+  }
+
+  public createOs(input: Record<string, unknown>, actorName = 'Sistema') {
     const db = this.getDb();
     const clientesId = Math.trunc(safeNum(input.clientes_id, 0));
     const client = db
@@ -1980,7 +2567,6 @@ export class StarStudioModules {
     const idCarros = Math.max(0, Math.trunc(safeNum(input.idCarros, 0)));
     const today = new Date().toISOString().slice(0, 10);
     const dataInicial = safeDate(input.dataInicial) || today;
-    const dataFinal = safeDate(input.dataFinal);
     const proximaManut = safeDate(input.proxima_data_manutencao);
     if (proximaManut) {
       const currentYear = new Date().getFullYear();
@@ -2001,6 +2587,9 @@ export class StarStudioModules {
     const rawStatus = cleanStr(input.status, 45);
     const status = allowedStatus.has(rawStatus) ? rawStatus : 'Aberto';
     const faturado = input.faturado === true || status === 'Faturado' ? 1 : 0;
+    const dataFinal =
+      safeDate(input.dataFinal) ||
+      (status === 'Finalizado' || status === 'Faturado' ? today : null);
 
     const rawItems = Array.isArray(input.servicos) ? input.servicos : [];
     const parsedServices: Array<{
@@ -2061,6 +2650,7 @@ export class StarStudioModules {
         : null;
     const bancoCouro =
       input.banco_couro === true ? 1 : input.banco_couro === false ? 0 : null;
+    const tecnicoNome = cleanStr(input.tecnico_nome, 80);
 
     db.exec('BEGIN IMMEDIATE;');
     try {
@@ -2077,10 +2667,10 @@ export class StarStudioModules {
         .prepare(`
           INSERT INTO os (
             numero_os, agendamento_id, dataInicial, dataFinal, garantia, descricaoProduto, defeito,
-            status, observacoes, laudoTecnico, valorTotal, clientes_id, lancamento,
+            status, observacoes, laudoTecnico, tecnico_nome, estoque_baixado, valorTotal, clientes_id, lancamento,
             faturado, desconto, valor_desconto, tipo_desconto, idCarros,
             quantidade_meses, banco_couro, proxima_data_manutencao
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           nextNumeroOs,
@@ -2093,6 +2683,7 @@ export class StarStudioModules {
           status,
           cleanMultiline(input.observacoes, 4000),
           cleanMultiline(input.laudoTecnico, 4000),
+          tecnicoNome,
           finalTotal,
           clientesId,
           faturado,
@@ -2116,11 +2707,24 @@ export class StarStudioModules {
         insSrv.run(s.servico, s.quantidade, s.preco, newOsId, s.servicos_id, s.subTotal, dataInicial);
       }
 
+      let stockWarnings: Array<{
+        produtos_id: number;
+        descricao: string;
+        unidade: string;
+        necessario: number;
+        disponivel: number;
+      }> = [];
       if (input.consumirInsumos !== false && status !== 'Cancelado') {
-        this.consumeServiceProductsForOs(db, newOsId, parsedServices, extraProducts);
+        const consumed = this.consumeServiceProductsForOs(
+          db,
+          newOsId,
+          parsedServices,
+          extraProducts,
+          actorName
+        );
+        stockWarnings = consumed.stockWarnings;
       }
 
-      // Optional automatic financial entry when creating directly as faturado + forma_pgto selected
       if (input.gerarLancamento === true && finalTotal > 0) {
         const formaPgto = cleanStr(input.forma_pgto, 100) || 'Pix';
         const lRes = db
@@ -2128,8 +2732,8 @@ export class StarStudioModules {
             INSERT INTO lancamentos (
               descricao, valor, desconto, valor_desconto, tipo_desconto,
               data_vencimento, data_pagamento, baixado, cliente_fornecedor,
-              forma_pgto, tipo, observacoes, clientes_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'receita', '', ?)
+              forma_pgto, tipo, observacoes, clientes_id, categoria, os_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'receita', '', ?, 'Serviços de Estética', ?)
           `)
           .run(
             `Fatura de ${osCode} (ID #${newOsId})`,
@@ -2142,7 +2746,8 @@ export class StarStudioModules {
             faturado,
             client.nomeCliente,
             formaPgto,
-            clientesId
+            clientesId,
+            newOsId
           );
         db.prepare('UPDATE os SET lancamento = ? WHERE idOs = ?').run(
           Number(lRes.lastInsertRowid),
@@ -2151,14 +2756,238 @@ export class StarStudioModules {
       }
 
       db.exec('COMMIT;');
-      return { idOs: newOsId, numero_os: nextNumeroOs };
+      return { idOs: newOsId, numero_os: nextNumeroOs, stockWarnings };
     } catch (err) {
       db.exec('ROLLBACK;');
       throw err;
     }
   }
 
-  public updateOsStatus(idOs: number, rawStatus: string, faturado?: boolean) {
+  public updateOs(idOs: number, input: Record<string, unknown>, actorName = 'Sistema') {
+    const db = this.getDb();
+    const existing = db
+      .prepare(`
+        SELECT idOs, numero_os, clientes_id, status, faturado, lancamento, estoque_baixado,
+               dataInicial, dataFinal, proxima_data_manutencao
+        FROM os WHERE idOs = ?
+      `)
+      .get(idOs) as
+      | {
+          idOs: number;
+          numero_os: number | null;
+          clientes_id: number;
+          status: string;
+          faturado: number;
+          lancamento: number | null;
+          estoque_baixado: number;
+          dataInicial: string | null;
+          dataFinal: string | null;
+          proxima_data_manutencao: string | null;
+        }
+      | undefined;
+    if (!existing) throw new Error('Ordem de serviço não encontrada.');
+
+    const clientesId = Math.trunc(safeNum(input.clientes_id, existing.clientes_id));
+    const client = db
+      .prepare('SELECT idClientes, nomeCliente FROM clientes WHERE idClientes = ?')
+      .get(clientesId) as { idClientes: number; nomeCliente: string } | undefined;
+    if (!client) throw new Error('Selecione um cliente válido.');
+
+    const idCarros = Math.max(0, Math.trunc(safeNum(input.idCarros, 0)));
+    const today = new Date().toISOString().slice(0, 10);
+    const dataInicial = safeDate(input.dataInicial) || existing.dataInicial || today;
+
+    const proximaManut =
+      input.proxima_data_manutencao !== undefined
+        ? safeDate(input.proxima_data_manutencao)
+        : existing.proxima_data_manutencao;
+    if (proximaManut && proximaManut !== existing.proxima_data_manutencao) {
+      const currentYear = new Date().getFullYear();
+      const maintYear = Number(proximaManut.slice(0, 4));
+      if (!Number.isFinite(maintYear) || maintYear < currentYear) {
+        throw new Error(`A data da próxima manutenção não pode ser anterior ao ano atual (${currentYear}).`);
+      }
+    }
+
+    const allowedStatus = new Set([
+      'Orçamento',
+      'Aberto',
+      'Em Andamento',
+      'Aguardando Peças',
+      'Finalizado',
+      'Faturado',
+      'Cancelado',
+    ]);
+    const rawStatus = cleanStr(input.status, 45);
+    const status = allowedStatus.has(rawStatus) ? rawStatus : existing.status || 'Aberto';
+    const faturado =
+      status === 'Cancelado'
+        ? 0
+        : input.faturado !== undefined
+          ? input.faturado === true || status === 'Faturado'
+            ? 1
+            : 0
+          : status === 'Faturado'
+            ? 1
+            : existing.faturado;
+    const dataFinal =
+      safeDate(input.dataFinal) ??
+      (status === 'Finalizado' || status === 'Faturado' ? existing.dataFinal || today : null);
+
+    const hasServicesPayload = Array.isArray(input.servicos);
+    const parsedServices: Array<{
+      servicos_id: number;
+      servico: string;
+      quantidade: number;
+      preco: number;
+      subTotal: number;
+    }> = [];
+
+    if (hasServicesPayload) {
+      for (const item of input.servicos as unknown[]) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const sid = Math.trunc(safeNum(rec.servicos_id, 0));
+        const catalog = db
+          .prepare('SELECT idServicos, nome, preco FROM servicos WHERE idServicos = ?')
+          .get(sid) as { idServicos: number; nome: string; preco: number } | undefined;
+        if (!catalog) continue;
+        const quantidade = Math.max(1, safeNum(rec.quantidade, 1));
+        const preco = Math.max(0, Number(safeNum(rec.preco, catalog.preco).toFixed(2)));
+        parsedServices.push({
+          servicos_id: catalog.idServicos,
+          servico: cleanStr(rec.servico, 800) || catalog.nome,
+          quantidade,
+          preco,
+          subTotal: Number((quantidade * preco).toFixed(2)),
+        });
+      }
+    }
+
+    const extraProducts: Array<{ produtos_id: number; quantidade: number }> = [];
+    if (Array.isArray(input.produtos)) {
+      for (const pItem of input.produtos) {
+        if (!pItem || typeof pItem !== 'object') continue;
+        const rec = pItem as Record<string, unknown>;
+        const pid = Math.trunc(safeNum(rec.produtos_id, 0));
+        const qty = Math.max(0, safeNum(rec.quantidade, 0));
+        if (pid > 0 && qty > 0) extraProducts.push({ produtos_id: pid, quantidade: qty });
+      }
+    }
+
+    const sumServices = parsedServices.reduce((s, x) => s + x.subTotal, 0);
+    const desconto = Math.max(0, Number(safeNum(input.desconto, 0).toFixed(2)));
+    const tipoDesconto = input.tipo_desconto === 'porcento' ? 'porcento' : 'real';
+    const grossTotal =
+      hasServicesPayload && parsedServices.length > 0
+        ? sumServices
+        : Math.max(0, Number(safeNum(input.valorTotal, 0).toFixed(2)));
+    const discountAmount =
+      tipoDesconto === 'porcento'
+        ? Math.min(grossTotal, Number(((grossTotal * desconto) / 100).toFixed(2)))
+        : Math.min(grossTotal, desconto);
+    const finalTotal = Math.max(0, Number((grossTotal - discountAmount).toFixed(2)));
+
+    const qtdMesesRaw = input.quantidade_meses;
+    const qtdMeses =
+      qtdMesesRaw !== null && qtdMesesRaw !== undefined && qtdMesesRaw !== ''
+        ? Math.max(0, Math.trunc(safeNum(qtdMesesRaw, 0)))
+        : null;
+    const bancoCouro =
+      input.banco_couro === true ? 1 : input.banco_couro === false ? 0 : null;
+    const tecnicoNome = cleanStr(input.tecnico_nome, 80);
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      let stockWarnings: Array<{
+        produtos_id: number;
+        descricao: string;
+        unidade: string;
+        necessario: number;
+        disponivel: number;
+      }> = [];
+
+      db.prepare(`
+        UPDATE os SET
+          clientes_id = ?, idCarros = ?, dataInicial = ?, dataFinal = ?, garantia = ?,
+          descricaoProduto = ?, defeito = ?, status = ?, observacoes = ?, laudoTecnico = ?,
+          tecnico_nome = ?, valorTotal = ?, faturado = ?, desconto = ?, valor_desconto = ?,
+          tipo_desconto = ?, quantidade_meses = ?, banco_couro = ?, proxima_data_manutencao = ?
+        WHERE idOs = ?
+      `).run(
+        clientesId,
+        idCarros,
+        dataInicial,
+        dataFinal,
+        cleanStr(input.garantia, 45),
+        cleanMultiline(input.descricaoProduto, 4000),
+        cleanMultiline(input.defeito, 4000),
+        status,
+        cleanMultiline(input.observacoes, 4000),
+        cleanMultiline(input.laudoTecnico, 4000),
+        tecnicoNome,
+        finalTotal,
+        faturado,
+        desconto,
+        desconto > 0 ? finalTotal : 0,
+        desconto > 0 ? tipoDesconto : '',
+        qtdMeses,
+        bancoCouro,
+        proximaManut,
+        idOs
+      );
+
+      if (hasServicesPayload) {
+        if (Number(existing.estoque_baixado ?? 0) === 1) {
+          this.restoreOsStock(db, idOs, 'Edição de itens da', actorName);
+        }
+        db.prepare('DELETE FROM servicos_os WHERE os_id = ?').run(idOs);
+        db.prepare('DELETE FROM produtos_os WHERE os_id = ?').run(idOs);
+
+        const insSrv = db.prepare(`
+          INSERT INTO servicos_os (servico, quantidade, preco, os_id, servicos_id, subTotal, data)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const s of parsedServices) {
+          insSrv.run(s.servico, s.quantidade, s.preco, idOs, s.servicos_id, s.subTotal, dataInicial);
+        }
+
+        if (input.consumirInsumos !== false && status !== 'Cancelado') {
+          const consumed = this.consumeServiceProductsForOs(
+            db,
+            idOs,
+            parsedServices,
+            extraProducts,
+            actorName
+          );
+          stockWarnings = consumed.stockWarnings;
+        }
+      } else if (status === 'Cancelado' && Number(existing.estoque_baixado ?? 0) === 1) {
+        this.restoreOsStock(db, idOs, 'Cancelamento da', actorName);
+      }
+
+      db.exec('COMMIT;');
+      return { ok: true, idOs, stockWarnings };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public updateOsStatus(
+    idOs: number,
+    rawStatus: string,
+    options?:
+      | boolean
+      | {
+          faturado?: boolean;
+          gerarLancamento?: boolean;
+          forma_pgto?: string;
+          data_pagamento?: string;
+        },
+    actorName = 'Sistema'
+  ) {
+    const db = this.getDb();
     const allowed = new Set([
       'Orçamento',
       'Aberto',
@@ -2170,12 +2999,166 @@ export class StarStudioModules {
     ]);
     const status = cleanStr(rawStatus, 45);
     if (!allowed.has(status)) throw new Error('Status de OS inválido.');
-    const fatVal = faturado !== undefined ? (faturado ? 1 : 0) : status === 'Faturado' ? 1 : 0;
-    const res = this.getDb()
-      .prepare('UPDATE os SET status = ?, faturado = ? WHERE idOs = ?')
-      .run(status, fatVal, idOs);
-    if (res.changes === 0) throw new Error('OS não encontrada.');
-    return { ok: true, status, faturado: fatVal === 1 };
+
+    const opts = typeof options === 'boolean' ? { faturado: options } : options ?? {};
+
+    const cur = db
+      .prepare(`
+        SELECT o.idOs, o.numero_os, o.status, o.faturado, o.dataInicial, o.dataFinal,
+               o.valorTotal, o.desconto, o.valor_desconto, o.tipo_desconto,
+               o.clientes_id, o.lancamento, o.estoque_baixado,
+               c.nomeCliente
+        FROM os o
+        INNER JOIN clientes c ON c.idClientes = o.clientes_id
+        WHERE o.idOs = ?
+      `)
+      .get(idOs) as
+      | {
+          idOs: number;
+          numero_os: number | null;
+          status: string;
+          faturado: number;
+          dataInicial: string | null;
+          dataFinal: string | null;
+          valorTotal: number;
+          desconto: number;
+          valor_desconto: number;
+          tipo_desconto: string;
+          clientes_id: number;
+          lancamento: number | null;
+          estoque_baixado: number;
+          nomeCliente: string;
+        }
+      | undefined;
+    if (!cur) throw new Error('OS não encontrada.');
+
+    const today = new Date().toISOString().slice(0, 10);
+    let fatVal =
+      status === 'Cancelado'
+        ? 0
+        : opts.faturado !== undefined
+          ? opts.faturado
+            ? 1
+            : 0
+          : status === 'Faturado'
+            ? 1
+            : cur.faturado;
+    const nextDataFinal =
+      status === 'Finalizado' || status === 'Faturado' ? cur.dataFinal || today : cur.dataFinal;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      let stockRestoredCount = 0;
+      let lancamentoId: number | null = cur.lancamento ? Number(cur.lancamento) : null;
+
+      if (status === 'Cancelado') {
+        stockRestoredCount = this.restoreOsStock(db, idOs, 'Cancelamento da', actorName);
+      } else if (cur.status === 'Cancelado' && Number(cur.estoque_baixado ?? 0) === 0) {
+        // Reactivating a previously canceled OS that still has produtos_os rows
+        const poRows = db
+          .prepare('SELECT produtos_id, quantidade FROM produtos_os WHERE os_id = ?')
+          .all(idOs) as Array<{ produtos_id: number; quantidade: number }>;
+        if (poRows.length > 0) {
+          const prodStmt = db.prepare('SELECT estoque FROM produtos WHERE idProdutos = ?');
+          const updStock = db.prepare('UPDATE produtos SET estoque = ? WHERE idProdutos = ?');
+          const osCode = `OS ${String(cur.numero_os ?? idOs).padStart(2, '0')}`;
+          for (const po of poRows) {
+            const p = prodStmt.get(po.produtos_id) as { estoque: number } | undefined;
+            if (!p) continue;
+            const prev = Math.trunc(Number(p.estoque ?? 0));
+            const next = Math.max(0, prev - Math.max(1, Math.trunc(po.quantidade)));
+            updStock.run(next, po.produtos_id);
+            this.logStockMovement(db, {
+              produtos_id: po.produtos_id,
+              tipo: 'baixa_os',
+              quantidade: Math.max(1, Math.trunc(po.quantidade)),
+              saldo_anterior: prev,
+              saldo_posterior: next,
+              os_id: idOs,
+              motivo: `Reabertura da ${osCode}`,
+              usuario: actorName,
+            });
+          }
+          db.prepare('UPDATE os SET estoque_baixado = 1 WHERE idOs = ?').run(idOs);
+        }
+      }
+
+      if (opts.gerarLancamento === true && status !== 'Cancelado') {
+        const payDate = safeDate(opts.data_pagamento) || nextDataFinal || today;
+        const formaPgto = cleanStr(opts.forma_pgto, 100) || 'Pix';
+        const osCode = `OS ${String(cur.numero_os ?? idOs).padStart(2, '0')}`;
+
+        if (!lancamentoId && Number(cur.valorTotal ?? 0) > 0) {
+          const gross = Number(cur.valorTotal ?? 0);
+          const lRes = db
+            .prepare(`
+              INSERT INTO lancamentos (
+                descricao, valor, desconto, valor_desconto, tipo_desconto,
+                data_vencimento, data_pagamento, baixado, cliente_fornecedor,
+                forma_pgto, tipo, observacoes, clientes_id, categoria, os_id
+              ) VALUES (?, ?, 0, 0, '', ?, ?, 1, ?, ?, 'receita', '', ?, 'Serviços de Estética', ?)
+            `)
+            .run(
+              `Fatura de ${osCode} (ID #${idOs})`,
+              gross,
+              payDate,
+              payDate,
+              cur.nomeCliente,
+              formaPgto,
+              cur.clientes_id,
+              idOs
+            );
+          lancamentoId = Number(lRes.lastInsertRowid);
+          fatVal = 1;
+        } else if (lancamentoId) {
+          db.prepare(
+            'UPDATE lancamentos SET baixado = 1, data_pagamento = COALESCE(data_pagamento, ?), forma_pgto = ? WHERE idLancamentos = ?'
+          ).run(payDate, formaPgto, lancamentoId);
+          fatVal = 1;
+        }
+      }
+
+      db.prepare('UPDATE os SET status = ?, faturado = ?, dataFinal = ?, lancamento = ? WHERE idOs = ?').run(
+        status,
+        fatVal,
+        nextDataFinal,
+        lancamentoId,
+        idOs
+      );
+
+      db.exec('COMMIT;');
+      return {
+        ok: true,
+        status,
+        faturado: fatVal === 1,
+        stockRestoredCount,
+        lancamentoId,
+      };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public addOsAnotacao(idOs: number, rawAnotacao: string, actorName = 'Sistema') {
+    const db = this.getDb();
+    const exists = db.prepare('SELECT idOs FROM os WHERE idOs = ?').get(idOs);
+    if (!exists) throw new Error('OS não encontrada.');
+    const anotacao = cleanMultiline(rawAnotacao, 2000);
+    if (!anotacao) throw new Error('Escreva o texto da anotação antes de salvar.');
+    const finalText = actorName && actorName !== 'Sistema' ? `[${actorName}] ${anotacao}` : anotacao;
+    const dataHora = nowDateTimeSQL();
+    const res = db
+      .prepare('INSERT INTO anotacoes_os (anotacao, data_hora, os_id) VALUES (?, ?, ?)')
+      .run(finalText, dataHora, idOs);
+    return {
+      ok: true,
+      anotacao: {
+        idAnotacoes: Number(res.lastInsertRowid),
+        anotacao: finalText,
+        dataHora,
+      },
+    };
   }
 
   /* ========================= LANÇAMENTOS (lancamentos) ========================= */
@@ -2184,6 +3167,7 @@ export class StarStudioModules {
     tipo?: string;
     baixado?: string;
     forma?: string;
+    categoria?: string;
     year?: string;
     sort?: string;
     dir?: string;
@@ -2218,6 +3202,7 @@ export class StarStudioModules {
 
     const yearsSet = new Set<string>();
     const formasSet = new Set<string>();
+    const categoriasSet = new Set<string>();
 
     const all = rows.map((r) => {
       const valor = Number(r.valor ?? 0);
@@ -2229,6 +3214,10 @@ export class StarStudioModules {
       if (refDate.length >= 4) yearsSet.add(refDate.slice(0, 4));
       const formaPgto = String(r.forma_pgto ?? '').trim();
       if (formaPgto) formasSet.add(formaPgto);
+      const categoria = String(r.categoria ?? '').trim() || (
+        String(r.tipo || '').toLowerCase() === 'despesa' ? 'Despesas Gerais' : 'Serviços de Estética'
+      );
+      categoriasSet.add(categoria);
       return {
         idLancamentos: Number(r.idLancamentos),
         descricao: String(r.descricao ?? ''),
@@ -2247,6 +3236,10 @@ export class StarStudioModules {
           : null,
         forma_pgto: formaPgto,
         tipo: String(r.tipo || 'receita').toLowerCase(),
+        categoria,
+        parcela_atual: r.parcela_atual !== null && r.parcela_atual !== undefined ? Number(r.parcela_atual) : null,
+        parcela_total: r.parcela_total !== null && r.parcela_total !== undefined ? Number(r.parcela_total) : null,
+        os_id: r.os_id !== null && r.os_id !== undefined ? Number(r.os_id) : null,
         observacoes: String(r.observacoes ?? ''),
       };
     });
@@ -2255,6 +3248,7 @@ export class StarStudioModules {
     const tipoFilter = (params.tipo || 'todos').toLowerCase();
     const baixFilter = (params.baixado || 'todos').toLowerCase();
     const formaFilter = (params.forma || 'todos').toLowerCase();
+    const catFilter = (params.categoria || 'todos').toLowerCase();
     const yearFilter = params.year || 'todos';
 
     const filtered = all.filter((l) => {
@@ -2262,6 +3256,7 @@ export class StarStudioModules {
       if (baixFilter === 'pago' && !l.baixado) return false;
       if (baixFilter === 'aberto' && l.baixado) return false;
       if (formaFilter !== 'todos' && l.forma_pgto.toLowerCase() !== formaFilter) return false;
+      if (catFilter !== 'todos' && l.categoria.toLowerCase() !== catFilter) return false;
       if (yearFilter !== 'todos') {
         const ref = l.data_vencimento || l.data_pagamento || '';
         if (!ref.startsWith(yearFilter)) return false;
@@ -2271,6 +3266,7 @@ export class StarStudioModules {
         normSearch(l.descricao).includes(q) ||
         normSearch(l.cliente_fornecedor).includes(q) ||
         normSearch(l.forma_pgto).includes(q) ||
+        normSearch(l.categoria).includes(q) ||
         normSearch(l.observacoes).includes(q) ||
         String(l.idLancamentos) === q ||
         (l.clienteNumeroCadastro !== null && String(l.clienteNumeroCadastro) === q.replace(/^#/, ''))
@@ -2282,6 +3278,8 @@ export class StarStudioModules {
       let despesasPagas = 0;
       let receitasAbertas = 0;
       let despesasAbertas = 0;
+      const catMap = new Map<string, { categoria: string; tipo: string; pago: number; aberto: number; qtd: number }>();
+
       for (const l of list) {
         if (l.tipo === 'despesa') {
           if (l.baixado) despesasPagas += l.valorLiquido;
@@ -2290,6 +3288,18 @@ export class StarStudioModules {
           if (l.baixado) receitasPagas += l.valorLiquido;
           else receitasAbertas += l.valorLiquido;
         }
+        const key = `${l.tipo}:${l.categoria}`;
+        const curCat = catMap.get(key) ?? {
+          categoria: l.categoria,
+          tipo: l.tipo,
+          pago: 0,
+          aberto: 0,
+          qtd: 0,
+        };
+        curCat.qtd++;
+        if (l.baixado) curCat.pago += l.valorLiquido;
+        else curCat.aberto += l.valorLiquido;
+        catMap.set(key, curCat);
       }
       return {
         receitasPagas,
@@ -2298,24 +3308,35 @@ export class StarStudioModules {
         receitasAbertas,
         despesasAbertas,
         totalAbertos: list.filter((x) => !x.baixado).length,
+        categoryBreakdown: Array.from(catMap.values()).sort(
+          (a, b) => b.pago + b.aberto - (a.pago + a.aberto)
+        ),
       };
     };
 
+    const totals = calcTotals(filtered);
     return {
       lancamentos: filtered,
       metrics: {
         total: all.length,
         filteredCount: filtered.length,
-        ...calcTotals(filtered),
+        receitasPagas: totals.receitasPagas,
+        despesasPagas: totals.despesasPagas,
+        saldoRealizado: totals.saldoRealizado,
+        receitasAbertas: totals.receitasAbertas,
+        despesasAbertas: totals.despesasAbertas,
+        totalAbertos: totals.totalAbertos,
       },
+      categoryBreakdown: totals.categoryBreakdown,
       years: Array.from(yearsSet).sort((a, b) => b.localeCompare(a)),
       formas: Array.from(formasSet).sort((a, b) => a.localeCompare(b)),
+      categorias: Array.from(categoriasSet).sort((a, b) => a.localeCompare(b)),
     };
   }
 
   public createLancamento(input: Record<string, unknown>) {
     const db = this.getDb();
-    const descricao = cleanStr(input.descricao, 255);
+    const descricao = cleanStr(input.descricao, 230);
     if (!descricao) throw new Error('Informe a descrição do lançamento.');
 
     const valor = Math.max(0, Number(safeNum(input.valor, 0).toFixed(2)));
@@ -2327,13 +3348,16 @@ export class StarStudioModules {
       tipoDesconto === 'porcento'
         ? Math.min(valor, Number(((valor * desconto) / 100).toFixed(2)))
         : Math.min(valor, desconto);
-    const valorDesconto = desconto > 0 ? Math.max(0, Number((valor - descAmt).toFixed(2))) : 0;
+    const valorLiquidoBase = desconto > 0 ? Math.max(0, Number((valor - descAmt).toFixed(2))) : valor;
 
     const today = new Date().toISOString().slice(0, 10);
     const dataVenc = safeDate(input.data_vencimento) || today;
-    const baixado = input.baixado === true ? 1 : 0;
-    const dataPag = baixado === 1 ? safeDate(input.data_pagamento) || dataVenc : null;
+    const baixadoFirst = input.baixado === true ? 1 : 0;
+    const dataPagFirst = baixadoFirst === 1 ? safeDate(input.data_pagamento) || dataVenc : null;
     const tipo = input.tipo === 'despesa' ? 'despesa' : 'receita';
+    const categoria =
+      cleanStr(input.categoria, 80) ||
+      (tipo === 'despesa' ? 'Despesas Gerais' : 'Serviços de Estética');
 
     const rawCliId =
       input.clientes_id !== null && input.clientes_id !== undefined && input.clientes_id !== ''
@@ -2351,31 +3375,111 @@ export class StarStudioModules {
       }
     }
 
-    const res = db
-      .prepare(`
-        INSERT INTO lancamentos (
-          descricao, valor, desconto, valor_desconto, tipo_desconto,
-          data_vencimento, data_pagamento, baixado, cliente_fornecedor,
-          forma_pgto, tipo, observacoes, clientes_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        descricao,
-        valor,
-        desconto,
-        valorDesconto,
-        desconto > 0 ? tipoDesconto : '',
-        dataVenc,
-        dataPag,
-        baixado,
-        cliNome,
-        cleanStr(input.forma_pgto, 100) || 'Pix',
-        tipo,
-        cleanMultiline(input.observacoes, 1000),
-        clientesId
-      );
+    const modoRepeticao = cleanStr(input.modoRepeticao, 20) || 'unico';
+    const count =
+      modoRepeticao === 'parcelar' || modoRepeticao === 'recorrente'
+        ? Math.max(1, Math.min(24, Math.trunc(safeNum(input.parcelas, 1))))
+        : 1;
 
-    return { idLancamentos: Number(res.lastInsertRowid) };
+    const formaPgto = cleanStr(input.forma_pgto, 100) || 'Pix';
+    const obs = cleanMultiline(input.observacoes, 1000);
+
+    const insStmt = db.prepare(`
+      INSERT INTO lancamentos (
+        descricao, valor, desconto, valor_desconto, tipo_desconto,
+        data_vencimento, data_pagamento, baixado, cliente_fornecedor,
+        forma_pgto, tipo, observacoes, clientes_id, categoria, parcela_atual, parcela_total
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const createdIds: number[] = [];
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      if (count === 1) {
+        const res = insStmt.run(
+          descricao,
+          valor,
+          desconto,
+          desconto > 0 ? valorLiquidoBase : 0,
+          desconto > 0 ? tipoDesconto : '',
+          dataVenc,
+          dataPagFirst,
+          baixadoFirst,
+          cliNome,
+          formaPgto,
+          tipo,
+          obs,
+          clientesId,
+          categoria,
+          null,
+          null
+        );
+        createdIds.push(Number(res.lastInsertRowid));
+      } else if (modoRepeticao === 'parcelar') {
+        const baseInstallment = Math.floor((valorLiquidoBase / count) * 100) / 100;
+        const remainder = Number((valorLiquidoBase - baseInstallment * count).toFixed(2));
+        for (let i = 1; i <= count; i++) {
+          const itemValor = i === 1 ? Number((baseInstallment + remainder).toFixed(2)) : baseInstallment;
+          const vencI = addMonthsToIso(dataVenc, i - 1);
+          const isPaid = i === 1 ? baixadoFirst : 0;
+          const pagI = isPaid === 1 ? dataPagFirst : null;
+          const res = insStmt.run(
+            `${descricao} (${i}/${count})`,
+            itemValor,
+            0,
+            0,
+            '',
+            vencI,
+            pagI,
+            isPaid,
+            cliNome,
+            formaPgto,
+            tipo,
+            obs,
+            clientesId,
+            categoria,
+            i,
+            count
+          );
+          createdIds.push(Number(res.lastInsertRowid));
+        }
+      } else {
+        // Mensal recorrente: mesmo valor repetido por N meses
+        for (let i = 1; i <= count; i++) {
+          const vencI = addMonthsToIso(dataVenc, i - 1);
+          const isPaid = i === 1 ? baixadoFirst : 0;
+          const pagI = isPaid === 1 ? dataPagFirst : null;
+          const res = insStmt.run(
+            `${descricao} (${i}/${count})`,
+            valor,
+            desconto,
+            desconto > 0 ? valorLiquidoBase : 0,
+            desconto > 0 ? tipoDesconto : '',
+            vencI,
+            pagI,
+            isPaid,
+            cliNome,
+            formaPgto,
+            tipo,
+            obs,
+            clientesId,
+            categoria,
+            i,
+            count
+          );
+          createdIds.push(Number(res.lastInsertRowid));
+        }
+      }
+      db.exec('COMMIT;');
+      return {
+        idLancamentos: createdIds[0],
+        createdIds,
+        createdCount: createdIds.length,
+      };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
   }
 
   public updateLancamento(idLancamentos: number, input: Record<string, unknown>) {
@@ -2403,6 +3507,9 @@ export class StarStudioModules {
     const baixado = input.baixado === true ? 1 : 0;
     const dataPag = baixado === 1 ? safeDate(input.data_pagamento) || dataVenc : null;
     const tipo = input.tipo === 'despesa' ? 'despesa' : 'receita';
+    const categoria =
+      cleanStr(input.categoria, 80) ||
+      (tipo === 'despesa' ? 'Despesas Gerais' : 'Serviços de Estética');
 
     const rawCliId =
       input.clientes_id !== null && input.clientes_id !== undefined && input.clientes_id !== ''
@@ -2424,7 +3531,7 @@ export class StarStudioModules {
       UPDATE lancamentos SET
         descricao = ?, valor = ?, desconto = ?, valor_desconto = ?, tipo_desconto = ?,
         data_vencimento = ?, data_pagamento = ?, baixado = ?, cliente_fornecedor = ?,
-        forma_pgto = ?, tipo = ?, observacoes = ?, clientes_id = ?
+        forma_pgto = ?, tipo = ?, observacoes = ?, clientes_id = ?, categoria = ?
       WHERE idLancamentos = ?
     `).run(
       descricao,
@@ -2440,6 +3547,7 @@ export class StarStudioModules {
       tipo,
       cleanMultiline(input.observacoes, 1000),
       clientesId,
+      categoria,
       idLancamentos
     );
     return { ok: true };
@@ -2462,6 +3570,46 @@ export class StarStudioModules {
     return { ok: true, baixado: next === 1, data_pagamento: dataPag };
   }
 
+  public batchBaixarLancamentos(
+    rawIds: unknown,
+    rawDataPagamento?: string,
+    rawFormaPgto?: string
+  ) {
+    const db = this.getDb();
+    const ids = Array.isArray(rawIds)
+      ? Array.from(
+          new Set(
+            rawIds
+              .map((v) => Math.trunc(safeNum(v, 0)))
+              .filter((n) => Number.isInteger(n) && n > 0)
+          )
+        ).slice(0, 200)
+      : [];
+    if (ids.length === 0) throw new Error('Selecione ao menos um lançamento em aberto.');
+    const dataPag = safeDate(rawDataPagamento) || new Date().toISOString().slice(0, 10);
+    const formaPgto = cleanStr(rawFormaPgto ?? '', 100);
+
+    let updatedCount = 0;
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const stmtWithForma = db.prepare(
+        'UPDATE lancamentos SET baixado = 1, data_pagamento = ?, forma_pgto = ? WHERE idLancamentos = ? AND baixado = 0'
+      );
+      const stmtKeepForma = db.prepare(
+        'UPDATE lancamentos SET baixado = 1, data_pagamento = ? WHERE idLancamentos = ? AND baixado = 0'
+      );
+      for (const id of ids) {
+        const res = formaPgto ? stmtWithForma.run(dataPag, formaPgto, id) : stmtKeepForma.run(dataPag, id);
+        updatedCount += Number(res.changes ?? 0);
+      }
+      db.exec('COMMIT;');
+      return { ok: true, updatedCount, data_pagamento: dataPag };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
   public deleteLancamento(idLancamentos: number) {
     const db = this.getDb();
     const linked = db
@@ -2479,6 +3627,79 @@ export class StarStudioModules {
       .run(idLancamentos);
     if (res.changes === 0) return { ok: false, error: 'Lançamento não encontrado.' };
     return { ok: true };
+  }
+
+  /* ========================= AUDITORIA (audit_logs) ========================= */
+  public recordAuditLog(params: {
+    usuario_id?: number | null;
+    usuario_nome?: string;
+    modulo: string;
+    acao: string;
+    entidade: string;
+    entidade_id?: number | null;
+    detalhes?: string;
+  }): void {
+    try {
+      this.getDb()
+        .prepare(`
+          INSERT INTO audit_logs (
+            usuario_id, usuario_nome, modulo, acao, entidade, entidade_id, detalhes, criado_em
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          params.usuario_id ?? null,
+          cleanStr(params.usuario_nome ?? 'Sistema', 100),
+          cleanStr(params.modulo, 50),
+          cleanStr(params.acao, 50),
+          cleanStr(params.entidade, 50),
+          params.entidade_id ?? null,
+          cleanStr(params.detalhes ?? '', 400),
+          nowDateTimeSQL()
+        );
+    } catch {
+      // Never break operational requests if audit logging fails
+    }
+  }
+
+  public listAuditLogs(params: { modulo?: string; search?: string; limit?: number }) {
+    const db = this.getDb();
+    const limit = Math.max(10, Math.min(300, Math.trunc(params.limit ?? 100)));
+    const rows = db
+      .prepare(`
+        SELECT *
+        FROM audit_logs
+        ORDER BY id DESC
+        LIMIT 400
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    const modFilter = (params.modulo || 'todos').toLowerCase();
+    const q = normSearch(params.search || '');
+    const filtered = rows
+      .map((r) => ({
+        id: Number(r.id),
+        usuario_id: r.usuario_id !== null && r.usuario_id !== undefined ? Number(r.usuario_id) : null,
+        usuario_nome: String(r.usuario_nome ?? ''),
+        modulo: String(r.modulo ?? ''),
+        acao: String(r.acao ?? ''),
+        entidade: String(r.entidade ?? ''),
+        entidade_id: r.entidade_id !== null && r.entidade_id !== undefined ? Number(r.entidade_id) : null,
+        detalhes: String(r.detalhes ?? ''),
+        criado_em: String(r.criado_em ?? ''),
+      }))
+      .filter((item) => {
+        if (modFilter !== 'todos' && item.modulo.toLowerCase() !== modFilter) return false;
+        if (!q) return true;
+        return (
+          normSearch(item.usuario_nome).includes(q) ||
+          normSearch(item.acao).includes(q) ||
+          normSearch(item.entidade).includes(q) ||
+          normSearch(item.detalhes).includes(q)
+        );
+      })
+      .slice(0, limit);
+
+    return { logs: filtered };
   }
 
   /* ========================= EMITENTE (emitente) ========================= */
@@ -3872,11 +5093,16 @@ export class StarStudioModules {
       const insumos = bySrv.get(sid) ?? [];
       const custoInsumos = Number(insumos.reduce((acc, x) => acc + x.custoLinha, 0).toFixed(2));
       const preco = Number(s.preco ?? 0);
+      const rawPix = s.preco_pix !== null && s.preco_pix !== undefined ? Number(s.preco_pix) : null;
       return {
         idServicos: sid,
         nome: String(s.nome ?? ''),
         descricao: String(s.descricao ?? ''),
         preco,
+        preco_pix: rawPix !== null && Number.isFinite(rawPix) ? rawPix : Number((preco * 0.9).toFixed(2)),
+        categoria: String(s.categoria || s.tags || 'Lavagem').trim() || 'Lavagem',
+        duracao_min: Math.max(10, Math.trunc(Number(s.duracao_min ?? 60) || 60)),
+        ativo: Number(s.ativo ?? 1) === 1,
         manutencao_obrigatoria: Number(s.manutencao_obrigatoria ?? 0) === 1,
         intervalos_meses: String(s.intervalos_meses ?? ''),
         tags: String(s.tags ?? ''),
@@ -3893,19 +5119,26 @@ export class StarStudioModules {
     const nome = cleanStr(input.nome, 255);
     if (nome.length < 2) throw new Error('Informe o nome do serviço.');
     const preco = Math.max(0, Number(safeNum(input.preco, 0).toFixed(2)));
+    const precoPix =
+      input.preco_pix !== undefined && input.preco_pix !== null && input.preco_pix !== ''
+        ? Math.max(0, Number(safeNum(input.preco_pix, preco).toFixed(2)))
+        : Number((preco * 0.9).toFixed(2));
+    const categoria = cleanStr(input.categoria || input.tags || 'Lavagem', 60) || 'Lavagem';
+    const duracaoMin = Math.max(10, Math.min(2880, Math.trunc(safeNum(input.duracao_min, 60) || 60)));
+    const ativo = input.ativo === false || input.ativo === 0 ? 0 : 1;
     const manut = input.manutencao_obrigatoria === true ? 1 : 0;
     const intervalos = cleanStr(input.intervalos_meses, 120);
     const descricao = cleanMultiline(input.descricao, 1000);
-    const tags = cleanStr(input.tags, 120);
+    const tags = cleanStr(input.tags ?? categoria, 120);
 
     db.exec('BEGIN IMMEDIATE;');
     try {
       const res = db
         .prepare(`
-          INSERT INTO servicos (nome, descricao, preco, manutencao_obrigatoria, intervalos_meses, tags)
-          VALUES (?, ?, ?, ?, ?, ?)
+          INSERT INTO servicos (nome, descricao, preco, preco_pix, categoria, duracao_min, ativo, manutencao_obrigatoria, intervalos_meses, tags)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
-        .run(nome, descricao, preco, manut, intervalos, tags);
+        .run(nome, descricao, preco, precoPix, categoria, duracaoMin, ativo, manut, intervalos, tags);
       const newId = Number(res.lastInsertRowid);
       if (Array.isArray(input.insumos)) {
         const insSp = db.prepare(
@@ -3932,7 +5165,7 @@ export class StarStudioModules {
   public updateSqlServiceRecipe(idServicos: number, input: Record<string, unknown>) {
     const db = this.getDb();
     const cur = db
-      .prepare('SELECT idServicos, nome, descricao, preco, manutencao_obrigatoria, intervalos_meses, tags FROM servicos WHERE idServicos = ?')
+      .prepare('SELECT idServicos, nome, descricao, preco, preco_pix, categoria, duracao_min, ativo, manutencao_obrigatoria, intervalos_meses, tags FROM servicos WHERE idServicos = ?')
       .get(idServicos) as Record<string, unknown> | undefined;
     if (!cur) throw new Error('Serviço não encontrado no banco.');
 
@@ -3944,6 +5177,29 @@ export class StarStudioModules {
       input.preco !== undefined
         ? Math.max(0, Number(safeNum(input.preco, 0).toFixed(2)))
         : Number(cur.preco ?? 0);
+    const curPix = cur.preco_pix !== null && cur.preco_pix !== undefined
+      ? Number(cur.preco_pix)
+      : Number((preco * 0.9).toFixed(2));
+    const precoPix =
+      input.preco_pix !== undefined && input.preco_pix !== null && input.preco_pix !== ''
+        ? Math.max(0, Number(safeNum(input.preco_pix, preco).toFixed(2)))
+        : input.preco !== undefined && (cur.preco_pix === null || cur.preco_pix === undefined)
+          ? Number((preco * 0.9).toFixed(2))
+          : curPix;
+    const categoria =
+      input.categoria !== undefined
+        ? cleanStr(input.categoria, 60) || 'Lavagem'
+        : String(cur.categoria || cur.tags || 'Lavagem');
+    const duracaoMin =
+      input.duracao_min !== undefined
+        ? Math.max(10, Math.min(2880, Math.trunc(safeNum(input.duracao_min, 60) || 60)))
+        : Math.max(10, Math.trunc(Number(cur.duracao_min ?? 60) || 60));
+    const ativo =
+      input.ativo !== undefined
+        ? input.ativo === true || input.ativo === 1
+          ? 1
+          : 0
+        : Number(cur.ativo ?? 1);
     const manut =
       input.manutencao_obrigatoria !== undefined
         ? input.manutencao_obrigatoria === true
@@ -3954,15 +5210,15 @@ export class StarStudioModules {
       input.intervalos_meses !== undefined
         ? cleanStr(input.intervalos_meses, 120)
         : String(cur.intervalos_meses ?? '');
-    const tags = input.tags !== undefined ? cleanStr(input.tags, 120) : String(cur.tags ?? '');
+    const tags = input.tags !== undefined ? cleanStr(input.tags, 120) : String(cur.tags ?? categoria);
 
     db.exec('BEGIN IMMEDIATE;');
     try {
       db.prepare(`
         UPDATE servicos
-        SET nome = ?, descricao = ?, preco = ?, manutencao_obrigatoria = ?, intervalos_meses = ?, tags = ?
+        SET nome = ?, descricao = ?, preco = ?, preco_pix = ?, categoria = ?, duracao_min = ?, ativo = ?, manutencao_obrigatoria = ?, intervalos_meses = ?, tags = ?
         WHERE idServicos = ?
-      `).run(nome, descricao, preco, manut, intervalos, tags, idServicos);
+      `).run(nome, descricao, preco, precoPix, categoria, duracaoMin, ativo, manut, intervalos, tags, idServicos);
 
       if (Array.isArray(input.insumos)) {
         db.prepare('DELETE FROM servico_produtos WHERE servicos_id = ?').run(idServicos);
@@ -3981,6 +5237,65 @@ export class StarStudioModules {
       }
       db.exec('COMMIT;');
       return { ok: true };
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  public syncQuickCatalogToSql(items: unknown[]) {
+    const db = this.getDb();
+    let created = 0;
+    let updated = 0;
+    const synced: Array<{ localId: string; idServicos: number }> = [];
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const selById = db.prepare('SELECT idServicos FROM servicos WHERE idServicos = ?');
+      const selByName = db.prepare('SELECT idServicos FROM servicos WHERE LOWER(TRIM(nome)) = LOWER(TRIM(?)) LIMIT 1');
+      const ins = db.prepare(`
+        INSERT INTO servicos (nome, descricao, preco, preco_pix, categoria, duracao_min, ativo, manutencao_obrigatoria, intervalos_meses, tags)
+        VALUES (?, '', ?, ?, ?, ?, ?, 0, '', ?)
+      `);
+      const upd = db.prepare(`
+        UPDATE servicos
+        SET nome = ?, preco = ?, preco_pix = ?, categoria = ?, duracao_min = ?, ativo = ?, tags = CASE WHEN TRIM(tags) = '' THEN ? ELSE tags END
+        WHERE idServicos = ?
+      `);
+
+      for (const raw of items) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = raw as Record<string, unknown>;
+        const localId = cleanStr(item.id, 120);
+        const nome = cleanStr(item.name ?? item.nome, 255);
+        if (nome.length < 2) continue;
+        const categoria = cleanStr(item.category ?? item.categoria ?? 'Lavagem', 60) || 'Lavagem';
+        const preco = Math.max(0, Number(safeNum(item.priceCard ?? item.preco, 0).toFixed(2)));
+        const precoPix = Math.max(0, Number(safeNum(item.pricePix ?? item.preco_pix, preco * 0.9).toFixed(2)));
+        const duracaoMin = Math.max(10, Math.min(2880, Math.trunc(safeNum(item.durationMin ?? item.duracao_min, 60) || 60)));
+        const ativo = item.active === false ? 0 : 1;
+        const explicitDbId = Math.trunc(safeNum(item.dbServiceId, 0));
+
+        let existing = explicitDbId > 0
+          ? (selById.get(explicitDbId) as { idServicos: number } | undefined)
+          : undefined;
+        if (!existing) {
+          existing = selByName.get(nome) as { idServicos: number } | undefined;
+        }
+
+        if (existing) {
+          upd.run(nome, preco, precoPix, categoria, duracaoMin, ativo, categoria, existing.idServicos);
+          updated += 1;
+          if (localId) synced.push({ localId, idServicos: existing.idServicos });
+        } else {
+          const res = ins.run(nome, preco, precoPix, categoria, duracaoMin, ativo, categoria);
+          const newId = Number(res.lastInsertRowid);
+          created += 1;
+          if (localId) synced.push({ localId, idServicos: newId });
+        }
+      }
+      db.exec('COMMIT;');
+      return { ok: true, created, updated, synced };
     } catch (err) {
       db.exec('ROLLBACK;');
       throw err;

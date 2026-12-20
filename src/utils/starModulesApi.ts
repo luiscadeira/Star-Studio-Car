@@ -1,5 +1,32 @@
 import { getAuthHeaders, notifyIfUnauthorized } from './authApi';
 
+export interface DbAgendamentoConflictItem {
+  id: number;
+  clienteNome: string;
+  servicoNome: string;
+  veiculo: string;
+  placa: string;
+  data_hora_inicio: string;
+  data_hora_fim: string | null;
+  status: string;
+}
+
+export class ApiRequestError extends Error {
+  public readonly status: number;
+  public readonly conflicts?: DbAgendamentoConflictItem[];
+
+  constructor(
+    message: string,
+    status: number,
+    conflicts?: DbAgendamentoConflictItem[]
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.conflicts = conflicts;
+  }
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const extra: Record<string, string> = {};
   if (init?.body) extra['Content-Type'] = 'application/json';
@@ -12,9 +39,17 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   notifyIfUnauthorized(res.status);
-  const data = (await res.json()) as T & { ok?: boolean; error?: string };
+  const data = (await res.json()) as T & {
+    ok?: boolean;
+    error?: string;
+    conflicts?: DbAgendamentoConflictItem[];
+  };
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || 'Erro ao comunicar com o servidor.');
+    throw new ApiRequestError(
+      data.error || 'Erro ao comunicar com o servidor.',
+      res.status,
+      Array.isArray(data.conflicts) ? data.conflicts : undefined
+    );
   }
   return data;
 }
@@ -39,12 +74,17 @@ export interface DbLookupOptions {
     anoModelo: string;
     tipo: string;
     bancoCouro?: string;
+    status?: string;
   }>;
   servicos: Array<{
     idServicos: number;
     nome: string;
     descricao: string;
     preco: number;
+    preco_pix?: number;
+    categoria?: string;
+    duracao_min?: number;
+    ativo?: boolean;
     manutencao_obrigatoria: boolean;
     intervalos_meses: string;
   }>;
@@ -223,6 +263,9 @@ export interface DbAgendamentoRow {
   veiculo: string;
   placa: string;
   cor: string;
+  carroStatus?: string;
+  osId?: number | null;
+  osNumero?: number | null;
   data_hora_inicio: string | null;
   data_hora_fim: string | null;
   status: string;
@@ -239,6 +282,10 @@ export interface DbOsListRow {
   garantia: string;
   status: string;
   faturado: boolean;
+  lancamentoId?: number | null;
+  tecnicoNome?: string;
+  estoqueBaixado?: boolean;
+  produtosCount?: number;
   valorTotal: number;
   custoInsumos?: number;
   margemOs?: number;
@@ -254,6 +301,49 @@ export interface DbOsListRow {
   vehicleFallbackUsed: boolean;
   servicosResumo: string[];
   proximaDataManutencao: string | null;
+}
+
+export interface DbStockWarning {
+  produtos_id: number;
+  descricao: string;
+  unidade: string;
+  necessario: number;
+  disponivel: number;
+}
+
+export interface DbProductMovementRow {
+  id: number;
+  produtos_id: number;
+  tipo: 'entrada' | 'saida' | 'ajuste' | 'baixa_os' | 'estorno_os' | string;
+  quantidade: number;
+  saldo_anterior: number;
+  saldo_posterior: number;
+  os_id: number | null;
+  numero_os: number | null;
+  fornecedor: string;
+  motivo: string;
+  usuario: string;
+  data_hora: string;
+}
+
+export interface DbCategoryBreakdown {
+  categoria: string;
+  tipo: string;
+  pago: number;
+  aberto: number;
+  qtd: number;
+}
+
+export interface DbAuditLogRow {
+  id: number;
+  usuario_id: number | null;
+  usuario_nome: string;
+  modulo: string;
+  acao: string;
+  entidade: string;
+  entidade_id: number | null;
+  detalhes: string;
+  criado_em: string;
 }
 
 export interface DbLancamentoRow {
@@ -272,6 +362,10 @@ export interface DbLancamentoRow {
   clienteNumeroCadastro: number | null;
   forma_pgto: string;
   tipo: string;
+  categoria?: string;
+  parcela_atual?: number | null;
+  parcela_total?: number | null;
+  os_id?: number | null;
   observacoes: string;
 }
 
@@ -459,6 +553,10 @@ export interface DbServiceRecipeRow {
   nome: string;
   descricao: string;
   preco: number;
+  preco_pix: number;
+  categoria: string;
+  duracao_min: number;
+  ativo: boolean;
   manutencao_obrigatoria: boolean;
   intervalos_meses: string;
   tags: string;
@@ -625,6 +723,7 @@ export async function fetchVehicles(params: {
   search?: string;
   tipo?: string;
   bancoCouro?: string;
+  status?: string;
   sort?: string;
   dir?: 'asc' | 'desc';
 }) {
@@ -632,6 +731,7 @@ export async function fetchVehicles(params: {
   if (params.search?.trim()) qs.set('search', params.search.trim());
   if (params.tipo) qs.set('tipo', params.tipo);
   if (params.bancoCouro) qs.set('bancoCouro', params.bancoCouro);
+  if (params.status) qs.set('status', params.status);
   if (params.sort) qs.set('sort', params.sort);
   if (params.dir) qs.set('dir', params.dir);
   return apiJson<{
@@ -644,6 +744,8 @@ export async function fetchVehicles(params: {
       outros: number;
       comCouro: number;
       comOs: number;
+      ativos?: number;
+      inativos?: number;
     };
   }>(`/api/db/vehicles?${qs.toString()}`);
 }
@@ -705,11 +807,49 @@ export async function updateProduct(idProdutos: number, payload: Record<string, 
   });
 }
 
-export async function adjustProductStock(idProdutos: number, delta: number) {
+export async function adjustProductStock(idProdutos: number, delta: number, motivo?: string) {
   return apiJson<{ ok: true; estoque: number }>(`/api/db/products/${idProdutos}/stock`, {
     method: 'PATCH',
-    body: JSON.stringify({ delta }),
+    body: JSON.stringify({ delta, motivo }),
   });
+}
+
+export async function fetchProductMovements(idProdutos: number) {
+  return apiJson<{
+    ok: true;
+    product: {
+      idProdutos: number;
+      descricao: string;
+      unidade: string;
+      estoque: number;
+      estoqueMinimo: number;
+      precoCompra: number;
+    };
+    movements: DbProductMovementRow[];
+  }>(`/api/db/products/${idProdutos}/movements`);
+}
+
+export async function registerProductMovement(
+  idProdutos: number,
+  payload: {
+    tipo: 'entrada' | 'saida' | 'ajuste';
+    quantidade: number;
+    precoCompra?: number;
+    fornecedor?: string;
+    motivo?: string;
+    gerarDespesa?: boolean;
+    forma_pgto?: string;
+    data_vencimento?: string;
+    baixado?: boolean;
+  }
+) {
+  return apiJson<{ ok: true; estoque: number; lancamentoId: number | null }>(
+    `/api/db/products/${idProdutos}/movements`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export async function deleteProduct(idProdutos: number) {
@@ -760,6 +900,17 @@ export async function updateAgendamentoStatus(id: number, status: string) {
   });
 }
 
+export async function convertAgendamentoToOs(id: number) {
+  return apiJson<{
+    ok: true;
+    idOs: number;
+    numero_os: number;
+    stockWarnings?: DbStockWarning[];
+  }>(`/api/db/agendamentos/${id}/convert-os`, {
+    method: 'POST',
+  });
+}
+
 export async function deleteAgendamento(id: number) {
   return apiJson<{ ok: true }>(`/api/db/agendamentos/${id}`, { method: 'DELETE' });
 }
@@ -798,16 +949,63 @@ export async function fetchOsList(params: {
 }
 
 export async function createOs(payload: Record<string, unknown>) {
-  return apiJson<{ ok: true; idOs: number; numero_os: number }>('/api/db/os', {
+  return apiJson<{
+    ok: true;
+    idOs: number;
+    numero_os: number;
+    stockWarnings?: DbStockWarning[];
+  }>('/api/db/os', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
-export async function updateOsStatus(idOs: number, status: string, faturado?: boolean) {
-  return apiJson<{ ok: true; status: string; faturado: boolean }>(`/api/db/os/${idOs}/status`, {
+export async function updateOs(idOs: number, payload: Record<string, unknown>) {
+  return apiJson<{
+    ok: true;
+    idOs: number;
+    stockWarnings?: DbStockWarning[];
+  }>(`/api/db/os/${idOs}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateOsStatus(
+  idOs: number,
+  status: string,
+  options?:
+    | boolean
+    | {
+        faturado?: boolean;
+        gerarLancamento?: boolean;
+        forma_pgto?: string;
+        data_pagamento?: string;
+      }
+) {
+  const payload =
+    typeof options === 'boolean'
+      ? { status, faturado: options }
+      : { status, ...(options ?? {}) };
+  return apiJson<{
+    ok: true;
+    status: string;
+    faturado: boolean;
+    stockRestoredCount?: number;
+    lancamentoId?: number | null;
+  }>(`/api/db/os/${idOs}/status`, {
     method: 'PATCH',
-    body: JSON.stringify({ status, faturado }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function addOsAnotacao(idOs: number, anotacao: string) {
+  return apiJson<{
+    ok: true;
+    anotacao: { idAnotacoes: number; anotacao: string; dataHora: string | null };
+  }>(`/api/db/os/${idOs}/anotacoes`, {
+    method: 'POST',
+    body: JSON.stringify({ anotacao }),
   });
 }
 
@@ -817,6 +1015,7 @@ export async function fetchLancamentos(params: {
   tipo?: string;
   baixado?: string;
   forma?: string;
+  categoria?: string;
   year?: string;
   sort?: string;
   dir?: 'asc' | 'desc';
@@ -826,6 +1025,7 @@ export async function fetchLancamentos(params: {
   if (params.tipo) qs.set('tipo', params.tipo);
   if (params.baixado) qs.set('baixado', params.baixado);
   if (params.forma) qs.set('forma', params.forma);
+  if (params.categoria) qs.set('categoria', params.categoria);
   if (params.year) qs.set('year', params.year);
   if (params.sort) qs.set('sort', params.sort);
   if (params.dir) qs.set('dir', params.dir);
@@ -842,13 +1042,20 @@ export async function fetchLancamentos(params: {
       despesasAbertas: number;
       totalAbertos: number;
     };
+    categoryBreakdown?: DbCategoryBreakdown[];
     years: string[];
     formas: string[];
+    categorias?: string[];
   }>(`/api/db/lancamentos?${qs.toString()}`);
 }
 
 export async function createLancamento(payload: Record<string, unknown>) {
-  return apiJson<{ ok: true; idLancamentos: number }>('/api/db/lancamentos', {
+  return apiJson<{
+    ok: true;
+    idLancamentos: number;
+    createdIds?: number[];
+    createdCount?: number;
+  }>('/api/db/lancamentos', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -868,8 +1075,34 @@ export async function toggleLancamentoBaixado(idLancamentos: number) {
   );
 }
 
+export async function batchBaixarLancamentos(payload: {
+  ids: number[];
+  data_pagamento?: string;
+  forma_pgto?: string;
+}) {
+  return apiJson<{ ok: true; updatedCount: number; data_pagamento: string }>(
+    '/api/db/lancamentos/batch-baixar',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 export async function deleteLancamento(idLancamentos: number) {
   return apiJson<{ ok: true }>(`/api/db/lancamentos/${idLancamentos}`, { method: 'DELETE' });
+}
+
+export async function fetchAuditLogs(params?: {
+  modulo?: string;
+  search?: string;
+  limit?: number;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.modulo) qs.set('modulo', params.modulo);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (params?.limit) qs.set('limit', String(params.limit));
+  return apiJson<{ ok: true; logs: DbAuditLogRow[] }>(`/api/db/audit-logs?${qs.toString()}`);
 }
 
 // Orçamentos
@@ -964,6 +1197,10 @@ export async function createSqlService(payload: {
   nome: string;
   descricao?: string;
   preco: number;
+  preco_pix?: number;
+  categoria?: string;
+  duracao_min?: number;
+  ativo?: boolean;
   manutencao_obrigatoria?: boolean;
   intervalos_meses?: string;
   tags?: string;
@@ -981,6 +1218,10 @@ export async function updateSqlServiceRecipe(
     nome?: string;
     descricao?: string;
     preco?: number;
+    preco_pix?: number;
+    categoria?: string;
+    duracao_min?: number;
+    ativo?: boolean;
     manutencao_obrigatoria?: boolean;
     intervalos_meses?: string;
     tags?: string;
@@ -990,6 +1231,29 @@ export async function updateSqlServiceRecipe(
   return apiJson<{ ok: true }>(`/api/db/services/${idServicos}/recipe`, {
     method: 'PUT',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function syncQuickCatalogToSql(
+  services: Array<{
+    id: string;
+    dbServiceId?: number;
+    name: string;
+    category: string;
+    priceCard: number;
+    pricePix: number;
+    durationMin: number;
+    active: boolean;
+  }>
+) {
+  return apiJson<{
+    ok: true;
+    created: number;
+    updated: number;
+    synced: Array<{ localId: string; idServicos: number }>;
+  }>('/api/db/services/sync-catalog', {
+    method: 'POST',
+    body: JSON.stringify({ services }),
   });
 }
 

@@ -1325,6 +1325,10 @@ export default function App() {
     showToast('Tabela padrão restaurada');
   }, [showToast]);
 
+  const handleReplaceServicesCatalog = useCallback((next: StudioService[]) => {
+    setServices(next);
+  }, []);
+
   // Settings & backup handlers (synchronized with SQLite app_config for App + Desktop)
   const settingsSyncTimerRef = useRef<number | null>(null);
   const handleSettingsChange = useCallback(
@@ -2163,6 +2167,7 @@ export default function App() {
                 canDelete={canDelete}
                 canUseEditor={canUseEditor}
                 canViewFinance={canViewFinance}
+                canConvertToOs={isAdminUser || (canViewOs && canCreateEdit)}
                 onOpenVoucherPrefill={handleCreateForClient}
                 onNotify={showToast}
                 onDataChanged={refreshDbCounts}
@@ -2311,6 +2316,8 @@ export default function App() {
                 onUpdate={handleUpdateService}
                 onDelete={handleDeleteService}
                 onRestoreDefaults={handleRestoreDefaultServices}
+                onReplaceCatalogFromSql={handleReplaceServicesCatalog}
+                onDataChanged={refreshDbCounts}
                 onNotify={showToast}
               />
             )}

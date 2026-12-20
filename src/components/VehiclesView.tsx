@@ -75,7 +75,7 @@ const EMPTY_FORM: VehicleFormState = {
   chassi: '',
   municipio: '',
   uf: '',
-  status: '',
+  status: 'Ativo',
 };
 
 export function VehiclesView({
@@ -90,18 +90,30 @@ export function VehiclesView({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [tipo, setTipo] = useState('todos');
   const [bancoCouro, setBancoCouro] = useState('todos');
+  const [statusFilter, setStatusFilter] = useState('todos');
   const [sort, setSort] = useState<SortKey>('id');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const [vehicles, setVehicles] = useState<DbVehicleRow[]>([]);
-  const [metrics, setMetrics] = useState({
+  const [metrics, setMetrics] = useState<{
+    total: number;
+    carros: number;
+    motos: number;
+    outros: number;
+    comCouro: number;
+    comOs: number;
+    ativos?: number;
+    inativos?: number;
+  }>({
     total: 0,
     carros: 0,
     motos: 0,
     outros: 0,
     comCouro: 0,
     comOs: 0,
+    ativos: 0,
+    inativos: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -131,6 +143,7 @@ export function VehiclesView({
         search: debouncedSearch,
         tipo,
         bancoCouro,
+        status: statusFilter,
         sort,
         dir,
       });
@@ -141,7 +154,7 @@ export function VehiclesView({
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, tipo, bancoCouro, sort, dir]);
+  }, [debouncedSearch, tipo, bancoCouro, statusFilter, sort, dir]);
 
   useEffect(() => {
     void load();
@@ -182,7 +195,7 @@ export function VehiclesView({
       chassi: v.chassi,
       municipio: v.municipio,
       uf: v.uf,
-      status: v.status,
+      status: v.status?.trim() || 'Ativo',
     });
     setClientFilter('');
     setFormError('');
@@ -319,6 +332,11 @@ export function VehiclesView({
           <p className="mt-1 font-mono text-xl font-bold text-[#111418] tabular-nums">
             {metrics.total}
           </p>
+          {(metrics.inativos ?? 0) > 0 && (
+            <p className="text-[10.5px] text-[#6E7785]">
+              {metrics.ativos ?? 0} ativos · <span className="text-[#9A5B13]">{metrics.inativos} inativo(s)</span>
+            </p>
+          )}
         </div>
         <div className="p-4">
           <p className="text-xs text-[#6E7785]">Carros</p>
@@ -385,6 +403,19 @@ export function VehiclesView({
             <option value="todos">Couro: Todos</option>
             <option value="sim">Com banco de couro</option>
             <option value="nao">Sem banco de couro</option>
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setVisibleCount(PAGE_SIZE);
+            }}
+            aria-label="Filtrar por status do veículo"
+            className="h-9 rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs text-[#111418] outline-none focus:border-[#9A5B13]"
+          >
+            <option value="todos">Status: Todos</option>
+            <option value="ativo">Com proprietário (Ativo)</option>
+            <option value="inativo">Inativos / Vendidos</option>
           </select>
           <span className="font-mono text-[11px] text-[#6E7785] tabular-nums">
             {vehicles.length} resultado(s)
@@ -497,10 +528,19 @@ export function VehiclesView({
                         </span>
                       </td>
                       <td className="max-w-[210px] px-3.5 py-2.5">
-                        <p className="truncate font-semibold text-[#111418]">{v.carro}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate font-semibold text-[#111418]">{v.carro}</p>
+                          {(v.status ?? 'Ativo').trim().toLowerCase() === 'inativo' ? (
+                            <span className="shrink-0 rounded border border-[#F8C2C2] bg-[#FEE2E2] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#B42318]">
+                              Inativo
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="truncate text-[11px] text-[#6E7785]">
                           {v.montadora || 'Montadora não informada'}
-                          {v.status ? ` · ${v.status}` : ''}
+                          {v.status && v.status.trim().toLowerCase() !== 'ativo' && v.status.trim().toLowerCase() !== 'inativo'
+                            ? ` · ${v.status}`
+                            : ''}
                         </p>
                       </td>
                       <td className="hidden whitespace-nowrap px-3.5 py-2.5 text-[#525B67] md:table-cell">
@@ -897,14 +937,19 @@ export function VehiclesView({
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-[#111418]">Status</label>
-                  <input
-                    type="text"
-                    maxLength={100}
-                    value={form.status}
+                  <select
+                    value={form.status || 'Ativo'}
                     onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-                    placeholder="Ex.: Regular"
-                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
-                  />
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  >
+                    <option value="Ativo">Ativo (com proprietário)</option>
+                    <option value="Inativo">Inativo (vendido / fora de posse)</option>
+                    {form.status &&
+                      form.status.trim().toLowerCase() !== 'ativo' &&
+                      form.status.trim().toLowerCase() !== 'inativo' && (
+                        <option value={form.status}>{form.status}</option>
+                      )}
+                  </select>
                 </div>
               </div>
 

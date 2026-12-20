@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -10,6 +10,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +21,7 @@ import {
   deleteBackupFile,
   downloadBackupFile,
   fetchBackupsDashboard,
+  importExternalBackupFile,
   restoreBackupFile,
   saveBackupConfig,
   verifyBackupFile,
@@ -72,6 +74,11 @@ function kindMeta(kind: BackupKind): { label: string; className: string } {
         label: 'Original SQL',
         className: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]',
       };
+    case 'imported':
+      return {
+        label: 'Importado',
+        className: 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E]',
+      };
   }
 }
 
@@ -93,6 +100,11 @@ export function DatabaseBackupPanel({ onNotify, onDatabaseRestored }: DatabaseBa
 
   const [deleteTarget, setDeleteTarget] = useState<BackupFileItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importRestoreNow, setImportRestoreNow] = useState(true);
+  const [importing, setImporting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -207,6 +219,37 @@ export function DatabaseBackupPanel({ onNotify, onDatabaseRestored }: DatabaseBa
       onNotify?.(err instanceof Error ? err.message : 'Erro ao excluir backup.', true);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleImportExternal = async () => {
+    if (!importFile) return;
+    setImporting(true);
+    try {
+      const res = await importExternalBackupFile({
+        file: importFile,
+        restoreNow: importRestoreNow,
+      });
+      setImportFile(null);
+      if (importInputRef.current) {
+        importInputRef.current.value = '';
+      }
+      if (res.restored && res.stats) {
+        onNotify?.(
+          `Backup importado e restaurado (${res.stats.clientes} clientes, ${res.stats.carros} veículos, ${res.stats.os} OS).`
+        );
+        if (res.sessionPreserved !== false) {
+          await load();
+          await onDatabaseRestored?.();
+        }
+      } else {
+        onNotify?.(`Backup importado para a lista: ${res.importedBackup.filename}`);
+        await load();
+      }
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Erro ao importar arquivo de backup.', true);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -367,6 +410,96 @@ export function DatabaseBackupPanel({ onNotify, onDatabaseRestored }: DatabaseBa
           >
             {savingConfig ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
             Salvar agendamento
+          </button>
+        </div>
+      </div>
+
+      {/* Import external .sqlite or .sql backup */}
+      <div className="rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-4 space-y-3">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111418]">
+              <Upload className="h-3.5 w-3.5 text-[#9A5B13]" />
+              Importar Backup Externo (.sqlite ou .sql)
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#525B67]">
+              Envie um arquivo <code className="rounded bg-[#F3F5F8] px-1">.sqlite</code> baixado anteriormente ou o dump{' '}
+              <code className="rounded bg-[#F3F5F8] px-1">.sql</code> original (até 100 MB) para restaurar seus dados.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".sqlite,.sql"
+            onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={importing}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3.5 py-2 text-xs font-semibold text-[#111418] hover:bg-[#F3F5F8] disabled:opacity-60"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            {importFile ? 'Trocar arquivo' : 'Selecionar arquivo (.sqlite / .sql)'}
+          </button>
+
+          {importFile && (
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#E3E6EC] bg-white px-3 py-1.5 text-xs">
+              <span className="truncate font-mono font-medium text-[#111418]">
+                {importFile.name}
+              </span>
+              <span className="shrink-0 text-[11px] text-[#6B7380]">
+                ({formatBytes(importFile.size)})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportFile(null);
+                  if (importInputRef.current) importInputRef.current.value = '';
+                }}
+                className="ml-auto rounded p-0.5 text-[#6B7380] hover:bg-[#F3F5F8]"
+                aria-label="Remover arquivo selecionado"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#374151]">
+            <input
+              type="checkbox"
+              checked={importRestoreNow}
+              onChange={(e) => setImportRestoreNow(e.target.checked)}
+              disabled={importing}
+              className="h-3.5 w-3.5 rounded border-[#D4D9E2]"
+            />
+            <span>
+              Restaurar imediatamente após importar (gera backup de segurança prévio)
+            </span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => void handleImportExternal()}
+            disabled={!importFile || importing}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#9A5B13] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7D490E] disabled:opacity-50"
+          >
+            {importing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
+            {importing
+              ? 'Processando arquivo...'
+              : importRestoreNow
+                ? 'Importar e restaurar banco'
+                : 'Importar para lista'}
           </button>
         </div>
       </div>

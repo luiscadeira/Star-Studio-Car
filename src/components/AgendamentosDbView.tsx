@@ -1,7 +1,10 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ApiRequestError,
+  type DbAgendamentoConflictItem,
   type DbAgendamentoRow,
   type DbLookupOptions,
+  convertAgendamentoToOs,
   createAgendamento,
   deleteAgendamento,
   fetchAgendamentos,
@@ -12,9 +15,12 @@ import {
 import { formatBRL, formatDateBR } from '../utils/whatsapp';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpDown,
   CalendarClock,
+  ClipboardCheck,
   Edit3,
+  Loader2,
   MessageSquare,
   Plus,
   Search,
@@ -27,6 +33,7 @@ interface AgendamentosDbViewProps {
   canDelete?: boolean;
   canUseEditor?: boolean;
   canViewFinance?: boolean;
+  canConvertToOs?: boolean;
   onOpenVoucherPrefill: (prefill: {
     customerName: string;
     customerPhone: string;
@@ -102,6 +109,7 @@ export function AgendamentosDbView({
   canDelete = true,
   canUseEditor = true,
   canViewFinance = true,
+  canConvertToOs = true,
   onOpenVoucherPrefill,
   onNotify,
   onDataChanged,
@@ -141,6 +149,8 @@ export function AgendamentosDbView({
   });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+  const [conflictList, setConflictList] = useState<DbAgendamentoConflictItem[]>([]);
+  const [convertingId, setConvertingId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -204,6 +214,7 @@ export function AgendamentosDbView({
       observacoes: '',
     });
     setFormError('');
+    setConflictList([]);
     setModalOpen(true);
   };
 
@@ -222,6 +233,7 @@ export function AgendamentosDbView({
       observacoes: ag.observacoes,
     });
     setFormError('');
+    setConflictList([]);
     setModalOpen(true);
   };
 
@@ -244,6 +256,11 @@ export function AgendamentosDbView({
     return list.filter((v) => v.idClientes === cliId);
   }, [lookups, form.cliente_id, showAllCars]);
 
+  const selectedCar = useMemo(
+    () => (lookups?.carros ?? []).find((c) => String(c.idCarros) === form.carro_id) ?? null,
+    [lookups, form.carro_id]
+  );
+
   const handleStatusChange = async (ag: DbAgendamentoRow, nextStatus: string) => {
     try {
       await updateAgendamentoStatus(ag.id, nextStatus);
@@ -255,9 +272,34 @@ export function AgendamentosDbView({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleConvertToOs = async (ag: DbAgendamentoRow) => {
+    if (convertingId !== null) return;
+    setConvertingId(ag.id);
+    try {
+      const res = await convertAgendamentoToOs(ag.id);
+      const osCode = `OS ${String(res.numero_os).padStart(2, '0')}`;
+      const warnCount = res.stockWarnings?.length ?? 0;
+      onNotify(
+        warnCount > 0
+          ? `Agendamento #${ag.id} convertido em ${osCode} (${warnCount} alerta(s) de estoque mínimo)`
+          : `Agendamento #${ag.id} convertido em ${osCode}`
+      );
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Erro ao converter agendamento em OS.',
+        true
+      );
+    } finally {
+      setConvertingId(null);
+    }
+  };
+
+  const submitAgendamento = async (forcarConflito = false) => {
     setFormError('');
+    if (!forcarConflito) setConflictList([]);
+
     if (!form.cliente_id || !form.servico_id || !form.data_hora_inicio) {
       setFormError('Informe cliente, serviço e data/hora de início.');
       return;
@@ -273,6 +315,7 @@ export function AgendamentosDbView({
         data_hora_fim: form.data_hora_fim || form.data_hora_inicio,
         status: form.status,
         observacoes: form.observacoes,
+        ...(forcarConflito ? { forcarConflito: true } : {}),
       };
       if (editing) {
         await updateAgendamento(editing.id, payload);
@@ -281,14 +324,25 @@ export function AgendamentosDbView({
         const res = await createAgendamento(payload);
         onNotify(`Agendamento #${res.id} criado`);
       }
+      setConflictList([]);
       setModalOpen(false);
       await load();
       onDataChanged?.();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Erro ao salvar agendamento.');
+      if (err instanceof ApiRequestError && err.conflicts && err.conflicts.length > 0) {
+        setConflictList(err.conflicts);
+        setFormError(err.message);
+      } else {
+        setFormError(err instanceof Error ? err.message : 'Erro ao salvar agendamento.');
+      }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitAgendamento(false);
   };
 
   const handleDelete = async (ag: DbAgendamentoRow) => {
@@ -524,10 +578,11 @@ export function AgendamentosDbView({
                             {ag.veiculo || ag.placa ? (
                               <>
                                 <p className="truncate text-[#111418]">{ag.veiculo || '—'}</p>
-                                {ag.placa && (
+                                {(ag.placa || ag.carroStatus === 'Inativo') && (
                                   <p className="font-mono text-[10.5px] text-[#6E7785] tabular-nums">
                                     {ag.placa}
                                     {ag.cor ? ` · ${ag.cor}` : ''}
+                                    {ag.carroStatus === 'Inativo' ? ' · Inativo' : ''}
                                   </p>
                                 )}
                               </>
@@ -536,31 +591,38 @@ export function AgendamentosDbView({
                             )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
-                            {canCreateEdit ? (
-                              <select
-                                value={ag.status}
-                                onChange={(e) => void handleStatusChange(ag, e.target.value)}
-                                aria-label={`Status do agendamento #${ag.id}`}
-                                className={`h-7 rounded-md border px-2 text-[11px] font-semibold outline-none ${getStatusClasses(
-                                  ag.status
-                                )}`}
-                              >
-                                {STATUS_OPTIONS.map((s) => (
-                                  <option key={s.value} value={s.value}>
-                                    {s.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span
-                                className={`inline-flex h-7 items-center rounded-md border px-2 text-[11px] font-semibold ${getStatusClasses(
-                                  ag.status
-                                )}`}
-                              >
-                                {STATUS_OPTIONS.find((s) => s.value === ag.status)?.label ??
-                                  ag.status}
-                              </span>
-                            )}
+                            <div className="flex flex-col items-start gap-1">
+                              {canCreateEdit ? (
+                                <select
+                                  value={ag.status}
+                                  onChange={(e) => void handleStatusChange(ag, e.target.value)}
+                                  aria-label={`Status do agendamento #${ag.id}`}
+                                  className={`h-7 rounded-md border px-2 text-[11px] font-semibold outline-none ${getStatusClasses(
+                                    ag.status
+                                  )}`}
+                                >
+                                  {STATUS_OPTIONS.map((s) => (
+                                    <option key={s.value} value={s.value}>
+                                      {s.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span
+                                  className={`inline-flex h-7 items-center rounded-md border px-2 text-[11px] font-semibold ${getStatusClasses(
+                                    ag.status
+                                  )}`}
+                                >
+                                  {STATUS_OPTIONS.find((s) => s.value === ag.status)?.label ??
+                                    ag.status}
+                                </span>
+                              )}
+                              {ag.osNumero ? (
+                                <span className="font-mono text-[10px] font-semibold text-[#0E7A46] tabular-nums">
+                                  OS {String(ag.osNumero).padStart(2, '0')} gerada
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="hidden max-w-[200px] truncate px-4 py-3 text-[11px] text-[#6E7785] lg:table-cell">
                             {ag.observacoes || '—'}
@@ -586,6 +648,25 @@ export function AgendamentosDbView({
                                 </div>
                               ) : (
                                 <div className="inline-flex items-center gap-1">
+                                  {canConvertToOs &&
+                                    canCreateEdit &&
+                                    !ag.osNumero &&
+                                    ag.status !== 'cancelado' && (
+                                      <button
+                                        type="button"
+                                        disabled={convertingId === ag.id}
+                                        title="Converter agendamento em Ordem de Serviço"
+                                        onClick={() => void handleConvertToOs(ag)}
+                                        className="inline-flex items-center gap-1 rounded-md border border-[#DCE0E6] bg-white px-2 py-1 text-[11px] font-semibold text-[#111418] hover:border-[#0E7A46] hover:bg-[#E7F3EC] hover:text-[#0E7A46] disabled:opacity-50"
+                                      >
+                                        {convertingId === ag.id ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <ClipboardCheck className="h-3 w-3" />
+                                        )}
+                                        <span>Gerar OS</span>
+                                      </button>
+                                    )}
                                   {canUseEditor && canCreateEdit && (
                                     <button
                                       type="button"
@@ -671,11 +752,60 @@ export function AgendamentosDbView({
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-              {formError && (
-                <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-[#B42318]">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{formError}</span>
+              {conflictList.length > 0 ? (
+                <div className="space-y-2.5 rounded-lg border border-[#EBD2B0] bg-[#FBF4EB] p-3.5 text-[#7E490D]">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9A5B13]" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="font-semibold text-[#111418]">
+                        Conflito de horário detectado ({conflictList.length})
+                      </p>
+                      <p className="text-[11px] text-[#525B67]">
+                        Já existe atendimento ativo neste intervalo. Ajuste o horário abaixo ou
+                        confirme mesmo assim:
+                      </p>
+                      <ul className="space-y-1 pt-1">
+                        {conflictList.map((c) => {
+                          const cIni = formatDateTimeCell(c.data_hora_inicio);
+                          const cFim = formatDateTimeCell(c.data_hora_fim);
+                          return (
+                            <li
+                              key={c.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#EBD2B0] bg-white px-2.5 py-1.5 text-[11px] text-[#111418]"
+                            >
+                              <span className="font-medium">
+                                <span className="font-mono text-[#9A5B13] tabular-nums">#{c.id}</span>{' '}
+                                · {c.clienteNome} — {c.servicoNome}
+                                {c.placa ? ` (${c.placa})` : ''}
+                              </span>
+                              <span className="font-mono text-[10.5px] text-[#525B67] tabular-nums">
+                                {cIni.date} {cIni.time}
+                                {cFim.time && cFim.time !== cIni.time ? `–${cFim.time}` : ''}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitAgendamento(true)}
+                      className="h-8 rounded-md bg-[#9A5B13] px-3 text-[11px] font-semibold text-white hover:bg-[#7E490D] disabled:opacity-60"
+                    >
+                      Confirmar mesmo com conflito
+                    </button>
+                  </div>
                 </div>
+              ) : (
+                formError && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-[#B42318]">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{formError}</span>
+                  </div>
+                )
               )}
 
               <div className="space-y-1.5">
@@ -733,9 +863,19 @@ export function AgendamentosDbView({
                     <option key={v.idCarros} value={v.idCarros}>
                       {v.placa} · {[v.montadora, v.carro].filter(Boolean).join(' ')}
                       {v.cor ? ` (${v.cor})` : ''}
+                      {v.status === 'Inativo' ? ' [Inativo]' : ''}
                     </option>
                   ))}
                 </select>
+                {selectedCar?.status === 'Inativo' && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#EBD2B0] bg-[#FBF4EB] px-3 py-2 text-[11px] text-[#9A5B13]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Veículo marcado como <strong>Inativo</strong> no cadastro (posse anterior / fora
+                      de uso). Confirme antes de agendar.
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -749,11 +889,13 @@ export function AgendamentosDbView({
                   className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
                 >
                   <option value="">Selecione um serviço do catálogo SQL...</option>
-                  {(lookups?.servicos ?? []).map((s) => (
-                    <option key={s.idServicos} value={s.idServicos}>
-                      {s.nome} — {formatBRL(s.preco)}
-                    </option>
-                  ))}
+                  {(lookups?.servicos ?? [])
+                    .filter((s) => s.ativo !== false || String(s.idServicos) === form.servico_id)
+                    .map((s) => (
+                      <option key={s.idServicos} value={s.idServicos}>
+                        {s.nome} — {formatBRL(s.preco)}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -766,9 +908,10 @@ export function AgendamentosDbView({
                     type="datetime-local"
                     required
                     value={form.data_hora_inicio}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, data_hora_inicio: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setConflictList([]);
+                      setForm((f) => ({ ...f, data_hora_inicio: e.target.value }));
+                    }}
                     className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
                   />
                 </div>
@@ -779,7 +922,10 @@ export function AgendamentosDbView({
                   <input
                     type="datetime-local"
                     value={form.data_hora_fim}
-                    onChange={(e) => setForm((f) => ({ ...f, data_hora_fim: e.target.value }))}
+                    onChange={(e) => {
+                      setConflictList([]);
+                      setForm((f) => ({ ...f, data_hora_fim: e.target.value }));
+                    }}
                     className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
                   />
                 </div>
@@ -789,7 +935,10 @@ export function AgendamentosDbView({
                 <label className="mb-1 block font-semibold text-[#111418]">Status</label>
                 <select
                   value={form.status}
-                  onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
+                  onChange={(e) => {
+                    setConflictList([]);
+                    setForm((f) => ({ ...f, status: e.target.value }));
+                  }}
                   className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
                 >
                   {STATUS_OPTIONS.map((s) => (

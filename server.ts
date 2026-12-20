@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StarStudioDatabase, type ExportArtifactKey } from './server/starDatabase.ts';
-import { StarStudioModules } from './server/starDatabaseModules.ts';
+import { AgendamentoConflictError, StarStudioModules } from './server/starDatabaseModules.ts';
 import { StarStudioAuth, type AuthUserProfile, type UserPermissions } from './server/starAuth.ts';
 import { StarClientPortal, type ClientPortalUser } from './server/starClientPortal.ts';
 import { StarCms } from './server/starCms.ts';
@@ -928,6 +928,7 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      const actor = (req as AuthedRequest).authUser;
       const body = (req.body ?? {}) as Record<string, unknown>;
       try {
         const result = starAuth.createUser(body);
@@ -935,6 +936,15 @@ async function startServer(): Promise<void> {
           res.status(result.status).json({ ok: false, error: result.error });
           return;
         }
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Administrador',
+          modulo: 'usuarios',
+          acao: 'criar',
+          entidade: 'usuario',
+          entidade_id: result.user.idUsuarios,
+          detalhes: `Conta "${result.user.nome}" (${result.user.email}) · Perfil ${result.user.isAdmin ? 'ADM' : 'Usuário'}`,
+        });
         res.status(201).json({ ok: true, user: result.user });
       } catch (err) {
         res.status(400).json({
@@ -952,6 +962,7 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      const actor = (req as AuthedRequest).authUser;
       const rawId = String(req.params.id ?? '');
       if (!/^\d+$/.test(rawId)) {
         res.status(400).json({ ok: false, error: 'ID de perfil inválido.' });
@@ -965,6 +976,15 @@ async function startServer(): Promise<void> {
           res.status(result.status).json({ ok: false, error: result.error });
           return;
         }
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Administrador',
+          modulo: 'usuarios',
+          acao: 'editar_perfil',
+          entidade: 'permissao',
+          entidade_id: idPermissao,
+          detalhes: `Padrão de restrições do perfil #${idPermissao} atualizado`,
+        });
         res.json({ ok: true, profile: result.profile });
       } catch (err) {
         res.status(400).json({
@@ -1000,6 +1020,15 @@ async function startServer(): Promise<void> {
           res.status(result.status).json({ ok: false, error: result.error });
           return;
         }
+        starModules.recordAuditLog({
+          usuario_id: actor.idUsuarios,
+          usuario_nome: actor.nome || actor.email || 'Administrador',
+          modulo: 'usuarios',
+          acao: 'editar',
+          entidade: 'usuario',
+          entidade_id: targetId,
+          detalhes: `Usuário "${result.user.nome}" atualizado (${result.user.situacao === 1 ? 'Ativo' : 'Inativo'})`,
+        });
         res.json({ ok: true, user: result.user });
       } catch (err) {
         res.status(400).json({
@@ -1030,6 +1059,15 @@ async function startServer(): Promise<void> {
         res.status(result.status).json({ ok: false, error: result.error });
         return;
       }
+      starModules.recordAuditLog({
+        usuario_id: actor.idUsuarios,
+        usuario_nome: actor.nome || actor.email || 'Administrador',
+        modulo: 'usuarios',
+        acao: 'excluir',
+        entidade: 'usuario',
+        entidade_id: targetId,
+        detalhes: `Conta de usuário #${targetId} excluída`,
+      });
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -1869,15 +1907,71 @@ async function startServer(): Promise<void> {
         }
         const filename = String(body.filename ?? '');
         const actor = (req as AuthedRequest).authUser;
+        const bearerToken =
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization.replace(/^Bearer\s+/i, '').trim()
+            : '';
         const result = starBackupManager.restoreBackup(
           filename,
-          actor?.nome || actor?.email || 'Administrador'
+          actor?.nome || actor?.email || 'Administrador',
+          actor?.email,
+          bearerToken
         );
         res.json({ ok: true, ...result });
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao restaurar backup.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/backups/import',
+    verifySameOriginMutation,
+    requireAdmin,
+    express.raw({ type: 'application/octet-stream', limit: '100mb' }),
+    (req: Request, res: Response) => {
+      try {
+        const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const rawHeaderName = String(req.headers['x-backup-filename'] ?? '');
+        const rawHeaderNote = String(req.headers['x-backup-note'] ?? '');
+        let originalFilename = rawHeaderName;
+        let note = rawHeaderNote;
+        try {
+          originalFilename = decodeURIComponent(rawHeaderName);
+        } catch {
+          // Keep raw string
+        }
+        try {
+          note = decodeURIComponent(rawHeaderNote);
+        } catch {
+          // Keep raw string
+        }
+        const restoreHeader = String(req.headers['x-restore-now'] ?? '').toLowerCase();
+        const restoreNow = restoreHeader === 'true' || restoreHeader === '1';
+
+        const actor = (req as AuthedRequest).authUser;
+        const bearerToken =
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization.replace(/^Bearer\s+/i, '').trim()
+            : '';
+
+        const result = starBackupManager.importExternalBackup({
+          rawBuffer,
+          originalFilename,
+          actorName: actor?.nome || actor?.email || 'Administrador',
+          actorEmail: actor?.email,
+          bearerToken,
+          note,
+          restoreNow,
+        });
+        res.status(201).json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Não foi possível importar o backup.',
         });
       }
     }
@@ -2057,10 +2151,15 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/db/lookups',
     requireAppHeader,
-    requirePerm((p) => p.clientes || p.veiculos || p.agendamentos || p.os || p.lancamentos || p.editor),
-    (_req: Request, res: Response) => {
+    requirePerm((p) => p.clientes || p.veiculos || p.agendamentos || p.os || p.lancamentos || p.editor || p.servicos),
+    (req: Request, res: Response) => {
       try {
-        res.json({ ok: true, ...starModules.getLookupOptions() });
+        const out = starModules.getLookupOptions();
+        if (!canSeeFinance(req)) {
+          out.servicos = out.servicos.map((s) => ({ ...s, preco: 0, preco_pix: 0 }));
+          out.produtos = out.produtos.map((p) => ({ ...p, precoVenda: 0 }));
+        }
+        res.json({ ok: true, ...out });
       } catch (err) {
         res.status(500).json({
           ok: false,
@@ -2224,6 +2323,7 @@ async function startServer(): Promise<void> {
           search: typeof req.query.search === 'string' ? req.query.search.slice(0, 120) : '',
           tipo: typeof req.query.tipo === 'string' ? req.query.tipo.slice(0, 30) : 'todos',
           bancoCouro: typeof req.query.bancoCouro === 'string' ? req.query.bancoCouro.slice(0, 10) : 'todos',
+          status: typeof req.query.status === 'string' ? req.query.status.slice(0, 20) : 'todos',
           sort: typeof req.query.sort === 'string' ? req.query.sort.slice(0, 20) : 'id',
           dir: req.query.dir === 'asc' ? 'asc' : 'desc',
         });
@@ -2328,6 +2428,7 @@ async function startServer(): Promise<void> {
           services = services.map((s) => ({
             ...s,
             preco: 0,
+            preco_pix: 0,
             custoInsumos: 0,
             margemEstimada: 0,
             insumos: s.insumos.map((i) => ({ ...i, precoCompra: 0, precoVenda: 0, custoLinha: 0 })),
@@ -2351,12 +2452,54 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       try {
-        const out = starModules.createSqlService((req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.createSqlService(body);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'servicos',
+          acao: 'criar',
+          entidade: 'servico',
+          entidade_id: out.idServicos,
+          detalhes: `Serviço "${String(body.nome ?? '').slice(0, 80)}" cadastrado`,
+        });
         res.status(201).json(out);
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao criar serviço.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/services/sync-catalog',
+    verifySameOriginMutation,
+    requirePerm((p) => p.servicos && p.criarEditar, 'Sincronização do catálogo restrita.'),
+    express.json({ limit: '128kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const items = Array.isArray(body.services) ? body.services : [];
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const out = starModules.syncQuickCatalogToSql(items);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'servicos',
+          acao: 'sincronizar',
+          entidade: 'catalogo',
+          entidade_id: null,
+          detalhes: `Catálogo sincronizado (${out.created} criado(s), ${out.updated} atualizado(s))`,
+        });
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao sincronizar catálogo de serviços.',
         });
       }
     }
@@ -2372,7 +2515,18 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       try {
-        const out = starModules.updateSqlServiceRecipe(id, (req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.updateSqlServiceRecipe(id, body);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'servicos',
+          acao: 'editar',
+          entidade: 'servico',
+          entidade_id: id,
+          detalhes: `Serviço #${id}${body.nome ? ` (${String(body.nome).slice(0, 60)})` : ''} atualizado`,
+        });
         res.json(out);
       } catch (err) {
         res.status(400).json({
@@ -2419,7 +2573,18 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       try {
-        const out = starModules.createProduct((req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.createProduct((req.body ?? {}) as Record<string, unknown>, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'produtos',
+          acao: 'criar',
+          entidade: 'produto',
+          entidade_id: out.idProdutos,
+          detalhes: `Produto #${out.idProdutos} cadastrado`,
+        });
         res.status(201).json({ ok: true, ...out });
       } catch (err) {
         res.status(400).json({
@@ -2440,7 +2605,19 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       try {
-        res.json(starModules.updateProduct(id, (req.body ?? {}) as Record<string, unknown>));
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.updateProduct(id, (req.body ?? {}) as Record<string, unknown>, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'produtos',
+          acao: 'editar',
+          entidade: 'produto',
+          entidade_id: id,
+          detalhes: `Produto #${id} atualizado`,
+        });
+        res.json(out);
       } catch (err) {
         res.status(400).json({
           ok: false,
@@ -2459,17 +2636,76 @@ async function startServer(): Promise<void> {
       res.setHeader('Cache-Control', 'no-store');
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
-      const delta = Number((req.body as Record<string, unknown> | undefined)?.delta ?? 0);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const delta = Number(body.delta ?? 0);
       if (!Number.isFinite(delta) || Math.abs(delta) > 100000) {
         res.status(400).json({ ok: false, error: 'Quantidade inválida.' });
         return;
       }
       try {
-        res.json(starModules.adjustProductStock(id, delta));
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const motivo = typeof body.motivo === 'string' ? body.motivo : '';
+        res.json(starModules.adjustProductStock(id, delta, actorName, motivo));
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao ajustar estoque.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/db/products/:id/movements',
+    requireAppHeader,
+    requirePerm((p) => p.produtos),
+    (req: Request, res: Response) => {
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const data = starModules.listProductMovements(id);
+        if (!canSeeFinance(req)) {
+          data.product.precoCompra = 0;
+        }
+        res.json({ ok: true, ...data });
+      } catch (err) {
+        res.status(404).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao carregar histórico do produto.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/products/:id/movements',
+    verifySameOriginMutation,
+    requirePerm((p) => p.produtos && p.criarEditar),
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.registerProductMovement(id, body, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'produtos',
+          acao: `movimento_${String(body.tipo ?? '')}`,
+          entidade: 'produto',
+          entidade_id: id,
+          detalhes: `Saldo atualizado para ${out.estoque}`,
+        });
+        res.status(201).json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao registrar movimentação de estoque.',
         });
       }
     }
@@ -2484,6 +2720,18 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       const out = starModules.deleteProduct(id);
+      if (out.ok) {
+        const actor = (req as AuthedRequest).authUser;
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'produtos',
+          acao: 'excluir',
+          entidade: 'produto',
+          entidade_id: id,
+          detalhes: `Produto #${id} excluído`,
+        });
+      }
       res.status(out.ok ? 200 : 409).json(out);
     }
   );
@@ -2518,9 +2766,28 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       try {
-        const out = starModules.createAgendamento((req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.createAgendamento(body);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'agendamentos',
+          acao: 'criar',
+          entidade: 'agendamento',
+          entidade_id: out.id,
+          detalhes: `Agendamento #${out.id} criado em ${String(body.data_hora_inicio ?? '')}`,
+        });
         res.status(201).json({ ok: true, ...out });
       } catch (err) {
+        if (err instanceof AgendamentoConflictError) {
+          res.status(409).json({
+            ok: false,
+            error: err.message,
+            conflicts: err.conflicts,
+          });
+          return;
+        }
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao criar agendamento.',
@@ -2539,8 +2806,28 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       try {
-        res.json(starModules.updateAgendamento(id, (req.body ?? {}) as Record<string, unknown>));
+        const actor = (req as AuthedRequest).authUser;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.updateAgendamento(id, body);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'agendamentos',
+          acao: 'editar',
+          entidade: 'agendamento',
+          entidade_id: id,
+          detalhes: `Agendamento #${id} atualizado (${String(body.data_hora_inicio ?? '')})`,
+        });
+        res.json(out);
       } catch (err) {
+        if (err instanceof AgendamentoConflictError) {
+          res.status(409).json({
+            ok: false,
+            error: err.message,
+            conflicts: err.conflicts,
+          });
+          return;
+        }
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao atualizar agendamento.',
@@ -2560,11 +2847,53 @@ async function startServer(): Promise<void> {
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       const status = String((req.body as Record<string, unknown> | undefined)?.status ?? '');
       try {
-        res.json(starModules.updateAgendamentoStatus(id, status));
+        const actor = (req as AuthedRequest).authUser;
+        const out = starModules.updateAgendamentoStatus(id, status);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'agendamentos',
+          acao: 'status',
+          entidade: 'agendamento',
+          entidade_id: id,
+          detalhes: `Agendamento #${id} -> ${out.status}`,
+        });
+        res.json(out);
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao alterar status.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/agendamentos/:id/convert-os',
+    verifySameOriginMutation,
+    requirePerm((p) => p.agendamentos && p.os && p.criarEditar, 'Sem permissão para converter agendamento em OS.'),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.convertAgendamentoToOs(id, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'agendamentos',
+          acao: 'converter_os',
+          entidade: 'agendamento',
+          entidade_id: id,
+          detalhes: `Agendamento #${id} convertido na OS ${String(out.numero_os).padStart(2, '0')}`,
+        });
+        res.status(201).json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao converter agendamento em OS.',
         });
       }
     }
@@ -2579,6 +2908,18 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       const out = starModules.deleteAgendamento(id);
+      if (out.ok) {
+        const actor = (req as AuthedRequest).authUser;
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'agendamentos',
+          acao: 'excluir',
+          entidade: 'agendamento',
+          entidade_id: id,
+          detalhes: `Agendamento #${id} excluído`,
+        });
+      }
       res.status(out.ok ? 200 : 404).json(out);
     }
   );
@@ -2628,12 +2969,55 @@ async function startServer(): Promise<void> {
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       try {
-        const out = starModules.createOs((req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.createOs((req.body ?? {}) as Record<string, unknown>, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'os',
+          acao: 'criar',
+          entidade: 'os',
+          entidade_id: out.idOs,
+          detalhes: `OS ${String(out.numero_os).padStart(2, '0')} criada`,
+        });
         res.status(201).json({ ok: true, ...out });
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao criar ordem de serviço.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/db/os/:id',
+    verifySameOriginMutation,
+    requirePerm((p) => p.os && p.criarEditar),
+    express.json({ limit: '128kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Número de OS inválido.' }); return; }
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.updateOs(id, (req.body ?? {}) as Record<string, unknown>, actorName);
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'os',
+          acao: 'editar',
+          entidade: 'os',
+          entidade_id: id,
+          detalhes: `OS #${id} atualizada`,
+        });
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao atualizar ordem de serviço.',
         });
       }
     }
@@ -2650,17 +3034,57 @@ async function startServer(): Promise<void> {
       if (!id) { res.status(400).json({ ok: false, error: 'Número de OS inválido.' }); return; }
       const body = (req.body ?? {}) as Record<string, unknown>;
       try {
-        res.json(
-          starModules.updateOsStatus(
-            id,
-            String(body.status ?? ''),
-            typeof body.faturado === 'boolean' ? body.faturado : undefined
-          )
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.updateOsStatus(
+          id,
+          String(body.status ?? ''),
+          {
+            faturado: typeof body.faturado === 'boolean' ? body.faturado : undefined,
+            gerarLancamento: body.gerarLancamento === true,
+            forma_pgto: typeof body.forma_pgto === 'string' ? body.forma_pgto : undefined,
+            data_pagamento: typeof body.data_pagamento === 'string' ? body.data_pagamento : undefined,
+          },
+          actorName
         );
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actorName,
+          modulo: 'os',
+          acao: 'status',
+          entidade: 'os',
+          entidade_id: id,
+          detalhes: `Status -> ${out.status}${out.lancamentoId ? ' (Faturado/Financeiro)' : ''}${out.stockRestoredCount ? ` (Estorno de ${out.stockRestoredCount} insumo(s))` : ''}`,
+        });
+        res.json(out);
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao atualizar OS.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/db/os/:id/anotacoes',
+    verifySameOriginMutation,
+    requirePerm((p) => p.os && p.criarEditar),
+    express.json({ limit: '16kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = parsePosInt(req.params.id);
+      if (!id) { res.status(400).json({ ok: false, error: 'Número de OS inválido.' }); return; }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      try {
+        const actor = (req as AuthedRequest).authUser;
+        const actorName = actor?.nome || actor?.email || 'Sistema';
+        const out = starModules.addOsAnotacao(id, String(body.anotacao ?? ''), actorName);
+        res.status(201).json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao salvar anotação.',
         });
       }
     }
@@ -2764,6 +3188,7 @@ async function startServer(): Promise<void> {
           tipo: typeof req.query.tipo === 'string' ? req.query.tipo.slice(0, 20) : 'todos',
           baixado: typeof req.query.baixado === 'string' ? req.query.baixado.slice(0, 20) : 'todos',
           forma: typeof req.query.forma === 'string' ? req.query.forma.slice(0, 50) : 'todos',
+          categoria: typeof req.query.categoria === 'string' ? req.query.categoria.slice(0, 80) : 'todos',
           year: typeof req.query.year === 'string' ? req.query.year.slice(0, 10) : 'todos',
           sort: typeof req.query.sort === 'string' ? req.query.sort.slice(0, 20) : 'data',
           dir: req.query.dir === 'asc' ? 'asc' : 'desc',
@@ -2787,11 +3212,55 @@ async function startServer(): Promise<void> {
       res.setHeader('Cache-Control', 'no-store');
       try {
         const out = starModules.createLancamento((req.body ?? {}) as Record<string, unknown>);
+        const actor = (req as AuthedRequest).authUser;
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'financeiro',
+          acao: 'criar',
+          entidade: 'lancamento',
+          entidade_id: out.idLancamentos,
+          detalhes: `${out.createdCount} lançamento(s) criado(s)`,
+        });
         res.status(201).json({ ok: true, ...out });
       } catch (err) {
         res.status(400).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Erro ao criar lançamento.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/db/lancamentos/batch-baixar',
+    verifySameOriginMutation,
+    requirePerm((p) => p.lancamentos && p.criarEditar),
+    express.json({ limit: '32kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const out = starModules.batchBaixarLancamentos(
+          body.ids,
+          typeof body.data_pagamento === 'string' ? body.data_pagamento : undefined,
+          typeof body.forma_pgto === 'string' ? body.forma_pgto : undefined
+        );
+        const actor = (req as AuthedRequest).authUser;
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'financeiro',
+          acao: 'baixa_lote',
+          entidade: 'lancamento',
+          entidade_id: null,
+          detalhes: `${out.updatedCount} lançamento(s) baixado(s) em lote`,
+        });
+        res.json(out);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao baixar lançamentos em lote.',
         });
       }
     }
@@ -2845,7 +3314,41 @@ async function startServer(): Promise<void> {
       const id = parsePosInt(req.params.id);
       if (!id) { res.status(400).json({ ok: false, error: 'ID inválido.' }); return; }
       const out = starModules.deleteLancamento(id);
+      if (out.ok) {
+        const actor = (req as AuthedRequest).authUser;
+        starModules.recordAuditLog({
+          usuario_id: actor?.idUsuarios ?? null,
+          usuario_nome: actor?.nome || actor?.email || 'Sistema',
+          modulo: 'financeiro',
+          acao: 'excluir',
+          entidade: 'lancamento',
+          entidade_id: id,
+          detalhes: `Lançamento #${id} excluído`,
+        });
+      }
       res.status(out.ok ? 200 : 409).json(out);
+    }
+  );
+
+  // Log de Auditoria
+  app.get(
+    '/api/db/audit-logs',
+    requireAppHeader,
+    requirePerm((p) => p.configuracoes || p.usuarios, 'Acesso à trilha de auditoria restrito.'),
+    (req: Request, res: Response) => {
+      try {
+        const data = starModules.listAuditLogs({
+          modulo: typeof req.query.modulo === 'string' ? req.query.modulo.slice(0, 40) : 'todos',
+          search: typeof req.query.search === 'string' ? req.query.search.slice(0, 120) : '',
+          limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : 120,
+        });
+        res.json({ ok: true, ...data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Erro ao carregar trilha de auditoria.',
+        });
+      }
     }
   );
 

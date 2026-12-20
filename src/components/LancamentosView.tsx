@@ -1,7 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  type DbCategoryBreakdown,
   type DbLancamentoRow,
   type DbLookupOptions,
+  batchBaixarLancamentos,
   createLancamento,
   deleteLancamento,
   fetchLancamentos,
@@ -45,6 +47,22 @@ const DEFAULT_FORMAS = [
   'Boleto',
 ];
 
+const RECEITA_CATEGORIES = [
+  'Serviços de Estética',
+  'Revenda / Produtos',
+  'Outros Recebimentos',
+];
+
+const DESPESA_CATEGORIES = [
+  'Produtos / Insumos',
+  'Água / Luz / Aluguel',
+  'Comissão / Equipe',
+  'Equipamentos / Ferramentas',
+  'Impostos / MEI',
+  'Marketing',
+  'Despesas Gerais',
+];
+
 const PAGE_SIZE = 30;
 
 function todayISO(): string {
@@ -55,6 +73,7 @@ function todayISO(): string {
 
 interface LancFormState {
   tipo: 'receita' | 'despesa';
+  categoria: string;
   descricao: string;
   clientes_id: string;
   cliente_fornecedor: string;
@@ -66,12 +85,15 @@ interface LancFormState {
   baixado: boolean;
   forma_pgto: string;
   observacoes: string;
+  modoRepeticao: 'unico' | 'parcelar' | 'recorrente';
+  repeticoes: string;
 }
 
 function makeEmptyForm(): LancFormState {
   const today = todayISO();
   return {
     tipo: 'receita',
+    categoria: RECEITA_CATEGORIES[0],
     descricao: '',
     clientes_id: '',
     cliente_fornecedor: '',
@@ -83,6 +105,8 @@ function makeEmptyForm(): LancFormState {
     baixado: true,
     forma_pgto: 'Pix',
     observacoes: '',
+    modoRepeticao: 'unico',
+    repeticoes: '2',
   };
 }
 
@@ -100,6 +124,7 @@ export function LancamentosView({
   const [tipoFilter, setTipoFilter] = useState('todos');
   const [baixadoFilter, setBaixadoFilter] = useState('todos');
   const [formaFilter, setFormaFilter] = useState('todos');
+  const [categoriaFilter, setCategoriaFilter] = useState('todos');
   const [yearFilter, setYearFilter] = useState('todos');
   const [sort, setSort] = useState<SortKey>('data');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
@@ -108,6 +133,9 @@ export function LancamentosView({
   const [rows, setRows] = useState<DbLancamentoRow[]>([]);
   const [years, setYears] = useState<string[]>([]);
   const [formas, setFormas] = useState<string[]>([]);
+  const [categorias, setCategorias] = useState<string[]>([]);
+  const [categoryBreakdown, setCategoryBreakdown] = useState<DbCategoryBreakdown[]>([]);
+  const [showCatBreakdown, setShowCatBreakdown] = useState(false);
   const [metrics, setMetrics] = useState({
     total: 0,
     filteredCount: 0,
@@ -120,6 +148,12 @@ export function LancamentosView({
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Batch settlement
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchPayDate, setBatchPayDate] = useState(todayISO());
+  const [batchFormaPgto, setBatchFormaPgto] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const [clientesLookup, setClientesLookup] = useState<DbLookupOptions['clientes']>([]);
   const [modalOpen, setModalOpen] = useState(false);
@@ -148,6 +182,7 @@ export function LancamentosView({
         tipo: tipoFilter,
         baixado: baixadoFilter,
         forma: formaFilter,
+        categoria: categoriaFilter,
         year: yearFilter,
         sort,
         dir,
@@ -156,12 +191,17 @@ export function LancamentosView({
       setMetrics(res.metrics);
       setYears(res.years);
       setFormas(res.formas);
+      setCategorias(res.categorias ?? []);
+      setCategoryBreakdown(res.categoryBreakdown ?? []);
+      setSelectedIds((prev) =>
+        prev.filter((id) => res.lancamentos.some((l) => l.idLancamentos === id && !l.baixado))
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar lançamentos.');
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, tipoFilter, baixadoFilter, formaFilter, yearFilter, sort, dir]);
+  }, [debouncedSearch, tipoFilter, baixadoFilter, formaFilter, categoriaFilter, yearFilter, sort, dir]);
 
   useEffect(() => {
     if (tab === 'sql') void load();
@@ -190,7 +230,11 @@ export function LancamentosView({
     void ensureClientes();
     setEditing(null);
     setClientFilter('');
-    setForm({ ...makeEmptyForm(), tipo: defaultTipo });
+    setForm({
+      ...makeEmptyForm(),
+      tipo: defaultTipo,
+      categoria: defaultTipo === 'despesa' ? DESPESA_CATEGORIES[0] : RECEITA_CATEGORIES[0],
+    });
     setFormError('');
     setModalOpen(true);
   };
@@ -199,8 +243,10 @@ export function LancamentosView({
     void ensureClientes();
     setEditing(l);
     setClientFilter('');
+    const t = l.tipo === 'despesa' ? 'despesa' : 'receita';
     setForm({
-      tipo: l.tipo === 'despesa' ? 'despesa' : 'receita',
+      tipo: t,
+      categoria: l.categoria || (t === 'despesa' ? DESPESA_CATEGORIES[0] : RECEITA_CATEGORIES[0]),
       descricao: l.descricao,
       clientes_id: l.clientes_id ? String(l.clientes_id) : '',
       cliente_fornecedor: l.cliente_fornecedor,
@@ -212,6 +258,8 @@ export function LancamentosView({
       baixado: l.baixado,
       forma_pgto: l.forma_pgto || 'Pix',
       observacoes: l.observacoes,
+      modoRepeticao: 'unico',
+      repeticoes: '2',
     });
     setFormError('');
     setModalOpen(true);
@@ -235,6 +283,26 @@ export function LancamentosView({
     }
   };
 
+  const handleBatchBaixar = async () => {
+    if (selectedIds.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await batchBaixarLancamentos({
+        ids: selectedIds,
+        data_pagamento: batchPayDate || todayISO(),
+        forma_pgto: batchFormaPgto || undefined,
+      });
+      onNotify(`${res.updatedCount} lançamento(s) baixado(s) em lote`);
+      setSelectedIds([]);
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao baixar lançamentos em lote.', true);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -252,6 +320,7 @@ export function LancamentosView({
     try {
       const payload = {
         tipo: form.tipo,
+        categoria: form.categoria.trim(),
         descricao: form.descricao.trim(),
         clientes_id: form.clientes_id ? Number(form.clientes_id) : null,
         cliente_fornecedor: form.cliente_fornecedor.trim(),
@@ -263,13 +332,23 @@ export function LancamentosView({
         baixado: form.baixado,
         forma_pgto: form.forma_pgto.trim() || 'Pix',
         observacoes: form.observacoes,
+        ...(!editing && form.modoRepeticao !== 'unico'
+          ? {
+              modoRepeticao: form.modoRepeticao,
+              repeticoes: Math.max(2, Math.min(24, Number.parseInt(form.repeticoes, 10) || 2)),
+            }
+          : {}),
       };
       if (editing) {
         await updateLancamento(editing.idLancamentos, payload);
         onNotify(`Lançamento #${editing.idLancamentos} atualizado`);
       } else {
         const res = await createLancamento(payload);
-        onNotify(`Lançamento #${res.idLancamentos} registrado`);
+        onNotify(
+          (res.createdCount ?? 1) > 1
+            ? `${res.createdCount} lançamentos registrados em sequência`
+            : `Lançamento #${res.idLancamentos} registrado`
+        );
       }
       setModalOpen(false);
       await load();
@@ -330,7 +409,19 @@ export function LancamentosView({
     ) : null;
 
   const allFormas = Array.from(new Set([...DEFAULT_FORMAS, ...formas]));
+  const allCategoryFilterOptions = Array.from(
+    new Set([...RECEITA_CATEGORIES, ...DESPESA_CATEGORIES, ...categorias])
+  );
+  const modalCategoryOptions = Array.from(
+    new Set([
+      ...(form.tipo === 'despesa' ? DESPESA_CATEGORIES : RECEITA_CATEGORIES),
+      ...(form.categoria ? [form.categoria] : []),
+    ])
+  );
   const visibleRows = rows.slice(0, visibleCount);
+  const visibleOpenIds = visibleRows.filter((r) => !r.baixado).map((r) => r.idLancamentos);
+  const allVisibleOpenSelected =
+    visibleOpenIds.length > 0 && visibleOpenIds.every((id) => selectedIds.includes(id));
 
   return (
     <div className="space-y-5">
@@ -537,6 +628,22 @@ export function LancamentosView({
                 ))}
               </select>
               <select
+                value={categoriaFilter}
+                onChange={(e) => {
+                  setCategoriaFilter(e.target.value);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                aria-label="Filtrar por categoria"
+                className="h-9 rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs text-[#111418] outline-none focus:border-[#9A5B13]"
+              >
+                <option value="todos">Categoria: Todas</option>
+                {allCategoryFilterOptions.map((c) => (
+                  <option key={c} value={c.toLowerCase()}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
                 value={yearFilter}
                 onChange={(e) => {
                   setYearFilter(e.target.value);
@@ -552,8 +659,103 @@ export function LancamentosView({
                   </option>
                 ))}
               </select>
+              {canViewFinance && categoryBreakdown.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowCatBreakdown((v) => !v)}
+                  className={`h-9 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors ${
+                    showCatBreakdown
+                      ? 'border-[#9A5B13] bg-[#FBF4EB] text-[#9A5B13]'
+                      : 'border-[#DCE0E6] bg-white text-[#525B67] hover:text-[#111418]'
+                  }`}
+                >
+                  Categorias ({categoryBreakdown.length})
+                </button>
+              )}
             </div>
           </div>
+
+          {canViewFinance && showCatBreakdown && categoryBreakdown.length > 0 && (
+            <div className="grid gap-2.5 rounded-xl border border-[#E3E6EC] bg-white p-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {categoryBreakdown.map((cb) => {
+                const isDesp = cb.tipo === 'despesa';
+                return (
+                  <button
+                    key={`${cb.tipo}-${cb.categoria}`}
+                    type="button"
+                    onClick={() => {
+                      setCategoriaFilter(cb.categoria.toLowerCase());
+                      setTipoFilter(cb.tipo);
+                    }}
+                    className="flex items-center justify-between rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] px-3 py-2 text-left transition-colors hover:border-[#9A5B13]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[#111418]">{cb.categoria}</p>
+                      <p className="text-[10.5px] text-[#6E7785]">
+                        {isDesp ? 'Despesa' : 'Receita'} · {cb.qtd} reg.
+                        {cb.aberto > 0 ? ` · Aberto: ${formatBRL(cb.aberto)}` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`ml-2 shrink-0 font-mono text-xs font-bold tabular-nums ${
+                        isDesp ? 'text-[#B42318]' : 'text-[#0E7A46]'
+                      }`}
+                    >
+                      {formatBRL(cb.pago)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {canCreateEdit && selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#B7DFC9] bg-[#E7F3EC]/60 px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[#0E7A46]">
+                  {selectedIds.length} lançamento(s) em aberto selecionado(s)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-[11px] font-medium text-[#525B67] underline hover:text-[#111418]"
+                >
+                  Limpar seleção
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  value={batchPayDate}
+                  onChange={(e) => setBatchPayDate(e.target.value)}
+                  aria-label="Data da baixa em lote"
+                  className="h-8 rounded-lg border border-[#DCE0E6] bg-white px-2 font-mono text-xs text-[#111418]"
+                />
+                <select
+                  value={batchFormaPgto}
+                  onChange={(e) => setBatchFormaPgto(e.target.value)}
+                  aria-label="Forma de pagamento da baixa em lote"
+                  className="h-8 rounded-lg border border-[#DCE0E6] bg-white px-2 text-xs text-[#111418]"
+                >
+                  <option value="">Manter forma atual</option>
+                  {allFormas.map((pm) => (
+                    <option key={pm} value={pm}>
+                      {pm}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleBatchBaixar()}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0E7A46] px-3 text-xs font-semibold text-white hover:bg-[#0B6339] disabled:opacity-60"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{batchBusy ? 'Baixando...' : 'Baixar selecionados'}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-xs text-[#B42318]">
@@ -568,6 +770,29 @@ export function LancamentosView({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
+                    {canCreateEdit && (
+                      <th className="w-9 px-3 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          disabled={visibleOpenIds.length === 0}
+                          checked={allVisibleOpenSelected}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedIds((prev) =>
+                                Array.from(new Set([...prev, ...visibleOpenIds]))
+                              );
+                            } else {
+                              setSelectedIds((prev) =>
+                                prev.filter((id) => !visibleOpenIds.includes(id))
+                              );
+                            }
+                          }}
+                          title="Selecionar todos em aberto nesta página"
+                          aria-label="Selecionar todos os lançamentos em aberto"
+                          className="h-3.5 w-3.5 accent-[#0E7A46]"
+                        />
+                      </th>
+                    )}
                     <th className="px-3.5 py-2.5 font-medium">
                       <button
                         type="button"
@@ -633,8 +858,28 @@ export function LancamentosView({
                       const isDesp = l.tipo === 'despesa';
                       const isConfirming = confirmDeleteId === l.idLancamentos;
                       const isBusy = busyToggleId === l.idLancamentos;
+                      const isSelected = selectedIds.includes(l.idLancamentos);
                       return (
                         <tr key={l.idLancamentos} className="transition-colors hover:bg-[#FAFBFD]">
+                          {canCreateEdit && (
+                            <td className="px-3 py-2.5 text-center">
+                              {!l.baixado && (
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={(e) => {
+                                    setSelectedIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, l.idLancamentos]
+                                        : prev.filter((id) => id !== l.idLancamentos)
+                                    );
+                                  }}
+                                  aria-label={`Selecionar lançamento #${l.idLancamentos}`}
+                                  className="h-3.5 w-3.5 accent-[#0E7A46]"
+                                />
+                              )}
+                            </td>
+                          )}
                           <td className="px-3.5 py-2.5 font-mono text-[11px] text-[#6E7785] tabular-nums">
                             #{l.idLancamentos}
                           </td>
@@ -661,9 +906,17 @@ export function LancamentosView({
                           </td>
                           <td className="max-w-[230px] px-3.5 py-2.5">
                             <p className="truncate font-medium text-[#111418]">{l.descricao}</p>
-                            {l.observacoes && (
+                            {(l.categoria || l.parcela_total || l.observacoes) && (
                               <p className="truncate text-[10.5px] text-[#6E7785]">
-                                {l.observacoes}
+                                {[
+                                  l.categoria,
+                                  l.parcela_atual && l.parcela_total
+                                    ? `Parcela ${l.parcela_atual}/${l.parcela_total}`
+                                    : '',
+                                  l.observacoes,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </p>
                             )}
                           </td>
@@ -865,7 +1118,15 @@ export function LancamentosView({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setForm((f) => ({ ...f, tipo: 'receita' }))}
+                  onClick={() =>
+                    setForm((f) => ({
+                      ...f,
+                      tipo: 'receita',
+                      categoria: DESPESA_CATEGORIES.includes(f.categoria)
+                        ? RECEITA_CATEGORIES[0]
+                        : f.categoria || RECEITA_CATEGORIES[0],
+                    }))
+                  }
                   className={`h-9 rounded-lg border font-semibold transition-colors ${
                     form.tipo === 'receita'
                       ? 'border-[#0E7A46] bg-[#E7F3EC] text-[#0E7A46]'
@@ -876,7 +1137,15 @@ export function LancamentosView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setForm((f) => ({ ...f, tipo: 'despesa' }))}
+                  onClick={() =>
+                    setForm((f) => ({
+                      ...f,
+                      tipo: 'despesa',
+                      categoria: RECEITA_CATEGORIES.includes(f.categoria)
+                        ? DESPESA_CATEGORIES[0]
+                        : f.categoria || DESPESA_CATEGORIES[0],
+                    }))
+                  }
                   className={`h-9 rounded-lg border font-semibold transition-colors ${
                     form.tipo === 'despesa'
                       ? 'border-[#B42318] bg-[#FEE2E2] text-[#B42318]'
@@ -887,21 +1156,37 @@ export function LancamentosView({
                 </button>
               </div>
 
-              <div>
-                <label className="mb-1 block font-semibold text-[#111418]">Descrição *</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={255}
-                  value={form.descricao}
-                  onChange={(e) => setForm((f) => ({ ...f, descricao: e.target.value }))}
-                  placeholder={
-                    form.tipo === 'despesa'
-                      ? 'Ex.: Compra de insumos / aluguel / energia'
-                      : 'Ex.: Polimento técnico / Fatura de OS'
-                  }
-                  className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
-                />
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-semibold text-[#111418]">Descrição *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={255}
+                    value={form.descricao}
+                    onChange={(e) => setForm((f) => ({ ...f, descricao: e.target.value }))}
+                    placeholder={
+                      form.tipo === 'despesa'
+                        ? 'Ex.: Compra de insumos / aluguel / energia'
+                        : 'Ex.: Polimento técnico / Fatura de OS'
+                    }
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#111418]">Categoria</label>
+                  <select
+                    value={form.categoria}
+                    onChange={(e) => setForm((f) => ({ ...f, categoria: e.target.value }))}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  >
+                    {modalCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* Optional client picker */}
@@ -1067,8 +1352,63 @@ export function LancamentosView({
                   }
                   className="h-4 w-4 accent-[#0E7A46]"
                 />
-                <span>Lançamento já baixado / pago</span>
+                <span>
+                  {!editing && form.modoRepeticao !== 'unico'
+                    ? '1ª parcela / ocorrência já baixada'
+                    : 'Lançamento já baixado / pago'}
+                </span>
               </label>
+
+              {!editing && (
+                <div className="space-y-2 rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] p-3">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-[#111418]">
+                        Parcelamento / Recorrência
+                      </label>
+                      <select
+                        value={form.modoRepeticao}
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            modoRepeticao: e.target.value as LancFormState['modoRepeticao'],
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs text-[#111418]"
+                      >
+                        <option value="unico">Lançamento único</option>
+                        <option value="parcelar">Parcelar valor total em Nx mensais</option>
+                        <option value="recorrente">Repetir valor mensalmente (despesa/receita fixa)</option>
+                      </select>
+                    </div>
+                    {form.modoRepeticao !== 'unico' && (
+                      <div>
+                        <label className="mb-1 block font-semibold text-[#111418]">
+                          Parcelas / Meses
+                        </label>
+                        <input
+                          type="number"
+                          min="2"
+                          max="24"
+                          value={form.repeticoes}
+                          onChange={(e) => setForm((f) => ({ ...f, repeticoes: e.target.value }))}
+                          className="h-8 w-full rounded-lg border border-[#DCE0E6] bg-white px-2.5 font-mono text-xs text-[#111418]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {form.modoRepeticao !== 'unico' && liveNet > 0 && (
+                    <p className="text-[11px] text-[#525B67]">
+                      {(() => {
+                        const qty = Math.max(2, Math.min(24, Number.parseInt(form.repeticoes, 10) || 2));
+                        return form.modoRepeticao === 'parcelar'
+                          ? `Gerará ${qty} parcelas de ~${formatBRL(liveNet / qty)} (total ${formatBRL(liveNet)}).`
+                          : `Gerará ${qty} lançamentos mensais de ${formatBRL(liveNet)} cada.`;
+                      })()}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block font-semibold text-[#111418]">Observações</label>

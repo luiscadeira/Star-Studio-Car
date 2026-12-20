@@ -133,6 +133,8 @@ export interface DbOsDetail {
   defeito: string;
   observacoes: string;
   laudoTecnico: string;
+  tecnicoNome?: string;
+  estoqueBaixado?: boolean;
   proximaDataManutencao: string | null;
   quantidadeMeses: number | null;
   bancoCouro: boolean | null;
@@ -755,6 +757,42 @@ export class StarStudioDatabase {
           `);
         },
       },
+      {
+        version: 3,
+        name: '003_os_lifecycle_stock_ledger_finance_audit',
+        run: () => {
+          db.exec(`
+            CREATE TABLE IF NOT EXISTS estoque_movimentacoes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              produtos_id INTEGER NOT NULL REFERENCES produtos(idProdutos) ON DELETE CASCADE,
+              tipo TEXT NOT NULL,
+              quantidade INTEGER NOT NULL DEFAULT 0,
+              saldo_anterior INTEGER NOT NULL DEFAULT 0,
+              saldo_posterior INTEGER NOT NULL DEFAULT 0,
+              os_id INTEGER,
+              fornecedor TEXT NOT NULL DEFAULT '',
+              motivo TEXT NOT NULL DEFAULT '',
+              usuario TEXT NOT NULL DEFAULT '',
+              data_hora TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_est_mov_prod ON estoque_movimentacoes(produtos_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_est_mov_os ON estoque_movimentacoes(os_id);
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              usuario_id INTEGER,
+              usuario_nome TEXT NOT NULL DEFAULT '',
+              modulo TEXT NOT NULL DEFAULT '',
+              acao TEXT NOT NULL DEFAULT '',
+              entidade TEXT NOT NULL DEFAULT '',
+              entidade_id INTEGER,
+              detalhes TEXT NOT NULL DEFAULT '',
+              criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_logs_data ON audit_logs(criado_em DESC);
+          `);
+        },
+      },
     ];
 
     for (const mig of migrations) {
@@ -1055,7 +1093,79 @@ export class StarStudioDatabase {
         value_json TEXT NOT NULL DEFAULT '{}',
         updated_at TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS estoque_movimentacoes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        produtos_id INTEGER NOT NULL REFERENCES produtos(idProdutos) ON DELETE CASCADE,
+        tipo TEXT NOT NULL,
+        quantidade INTEGER NOT NULL DEFAULT 0,
+        saldo_anterior INTEGER NOT NULL DEFAULT 0,
+        saldo_posterior INTEGER NOT NULL DEFAULT 0,
+        os_id INTEGER,
+        fornecedor TEXT NOT NULL DEFAULT '',
+        motivo TEXT NOT NULL DEFAULT '',
+        usuario TEXT NOT NULL DEFAULT '',
+        data_hora TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_est_mov_prod ON estoque_movimentacoes(produtos_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_est_mov_os ON estoque_movimentacoes(os_id);
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        usuario_id INTEGER,
+        usuario_nome TEXT NOT NULL DEFAULT '',
+        modulo TEXT NOT NULL DEFAULT '',
+        acao TEXT NOT NULL DEFAULT '',
+        entidade TEXT NOT NULL DEFAULT '',
+        entidade_id INTEGER,
+        detalhes TEXT NOT NULL DEFAULT '',
+        criado_em TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_data ON audit_logs(criado_em DESC);
     `);
+
+    // Ensure lifecycle & financial metadata columns on `os` and `lancamentos`
+    const osExtraCheckCols = getCols('os');
+    if (!osExtraCheckCols.has('tecnico_nome')) {
+      db.exec("ALTER TABLE os ADD COLUMN tecnico_nome TEXT NOT NULL DEFAULT '';");
+    }
+    if (!osExtraCheckCols.has('estoque_baixado')) {
+      db.exec('ALTER TABLE os ADD COLUMN estoque_baixado INTEGER NOT NULL DEFAULT 0;');
+      db.exec(`
+        UPDATE os SET estoque_baixado = 1
+        WHERE LOWER(COALESCE(status, '')) <> 'cancelado'
+          AND EXISTS (SELECT 1 FROM produtos_os po WHERE po.os_id = os.idOs);
+      `);
+    }
+
+    const lancExtraCols = getCols('lancamentos');
+    if (!lancExtraCols.has('categoria')) {
+      db.exec("ALTER TABLE lancamentos ADD COLUMN categoria TEXT NOT NULL DEFAULT '';");
+    }
+    if (!lancExtraCols.has('parcela_atual')) {
+      db.exec('ALTER TABLE lancamentos ADD COLUMN parcela_atual INTEGER;');
+    }
+    if (!lancExtraCols.has('parcela_total')) {
+      db.exec('ALTER TABLE lancamentos ADD COLUMN parcela_total INTEGER;');
+    }
+    if (!lancExtraCols.has('os_id')) {
+      db.exec('ALTER TABLE lancamentos ADD COLUMN os_id INTEGER;');
+    }
+
+    // Ensure unified catalog columns exist on `servicos`
+    const servCols = getCols('servicos');
+    if (!servCols.has('categoria')) {
+      db.exec("ALTER TABLE servicos ADD COLUMN categoria TEXT NOT NULL DEFAULT '';");
+    }
+    if (!servCols.has('preco_pix')) {
+      db.exec('ALTER TABLE servicos ADD COLUMN preco_pix REAL;');
+    }
+    if (!servCols.has('duracao_min')) {
+      db.exec('ALTER TABLE servicos ADD COLUMN duracao_min INTEGER NOT NULL DEFAULT 60;');
+    }
+    if (!servCols.has('ativo')) {
+      db.exec('ALTER TABLE servicos ADD COLUMN ativo INTEGER NOT NULL DEFAULT 1;');
+    }
 
     // Ensure new columns exist on already-initialized orcamentos tables
     const orcCols = getCols('orcamentos');
@@ -1113,14 +1223,22 @@ export class StarStudioDatabase {
         agStartById
       );
 
-      const { updatedSql, patchedRows, patchedOsRows } = generateUpdatedMysqlDump(
-        rawSql,
-        numeroById,
-        clientesRaw.length,
-        osNumeroById,
-        osRaw.length
-      );
-      fs.writeFileSync(this.updatedSqlPath, updatedSql, 'utf8');
+      let patchedRows = 0;
+      let patchedOsRows = 0;
+      try {
+        const patched = generateUpdatedMysqlDump(
+          rawSql,
+          numeroById,
+          clientesRaw.length,
+          osNumeroById,
+          osRaw.length
+        );
+        patchedRows = patched.patchedRows;
+        patchedOsRows = patched.patchedOsRows;
+        fs.writeFileSync(this.updatedSqlPath, patched.updatedSql, 'utf8');
+      } catch {
+        fs.writeFileSync(this.updatedSqlPath, rawSql, 'utf8');
+      }
 
       const migrationSql = generateMysqlMigrationScript({
         sourceFilename: this.dumpMeta.sourceFilename,
@@ -1219,15 +1337,23 @@ export class StarStudioDatabase {
     const maxOsNumero = osRaw.length;
     const initializedAt = new Date().toISOString();
 
-    // Generate byte-preserving updated full MySQL dump & standalone idempotent migration script
-    const { updatedSql, patchedRows, patchedOsRows } = generateUpdatedMysqlDump(
-      rawSql,
-      numeroById,
-      maxNumero,
-      osNumeroById,
-      maxOsNumero
-    );
-    fs.writeFileSync(this.updatedSqlPath, updatedSql, 'utf8');
+    // Generate byte-preserving updated full MySQL dump when DDL headers match, otherwise preserve raw SQL
+    let patchedRows = 0;
+    let patchedOsRows = 0;
+    try {
+      const patched = generateUpdatedMysqlDump(
+        rawSql,
+        numeroById,
+        maxNumero,
+        osNumeroById,
+        maxOsNumero
+      );
+      patchedRows = patched.patchedRows;
+      patchedOsRows = patched.patchedOsRows;
+      fs.writeFileSync(this.updatedSqlPath, patched.updatedSql, 'utf8');
+    } catch {
+      fs.writeFileSync(this.updatedSqlPath, rawSql, 'utf8');
+    }
 
     const migrationSql = generateMysqlMigrationScript({
       sourceFilename,
@@ -1975,6 +2101,9 @@ export class StarStudioDatabase {
         throw new Error('O banco restaurado falhou na verificação de integridade.');
       }
 
+      this.ensureExtendedSchema(reopened, Buffer.alloc(0));
+      this.runControlledMigrations(reopened);
+
       this.db = reopened;
       if (fs.existsSync(prevPath)) {
         fs.unlinkSync(prevPath);
@@ -2004,6 +2133,97 @@ export class StarStudioDatabase {
         }
       } catch {
         // Caller will surface the error
+      }
+      throw err;
+    }
+  }
+
+  public importSqlDumpSafely(rawBuf: Buffer, sha256: string, sourceFilename: string): void {
+    const rawSql = rawBuf.toString('utf8').replace(/^\uFEFF/, '');
+    if (!/INSERT INTO/i.test(rawSql)) {
+      throw new Error(
+        'O arquivo .sql enviado não contém instruções INSERT válidas do Star Studio Car.'
+      );
+    }
+
+    const clientesCount = parseSqlInsertTable(rawSql, 'clientes').length;
+    const osCount = parseSqlInsertTable(rawSql, 'os').length;
+    const carrosCount = parseSqlInsertTable(rawSql, 'carros').length;
+    const servicosCount = parseSqlInsertTable(rawSql, 'servicos').length;
+    if (clientesCount + osCount + carrosCount + servicosCount === 0) {
+      throw new Error('Nenhum registro operacional encontrado dentro do arquivo .sql.');
+    }
+
+    const prevPath = `${this.sqlitePath}.prev`;
+    try {
+      if (this.db) {
+        try {
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // Ignore checkpoint warning
+        }
+        try {
+          this.db.close();
+        } catch {
+          // Ignore close error
+        }
+        this.db = null;
+      }
+
+      if (fs.existsSync(this.sqlitePath)) {
+        fs.copyFileSync(this.sqlitePath, prevPath);
+      }
+
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecar = `${this.sqlitePath}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          fs.unlinkSync(sidecar);
+        }
+      }
+
+      this.buildFromSqlBuffer(rawBuf, sha256, sourceFilename);
+      const restoredDb = this.getConnection();
+
+      this.ensureExtendedSchema(restoredDb, rawBuf);
+      this.runControlledMigrations(restoredDb);
+
+      const integrityRow = restoredDb.prepare('PRAGMA integrity_check;').get() as
+        | { integrity_check?: string }
+        | undefined;
+      if (integrityRow?.integrity_check !== 'ok') {
+        throw new Error('O banco gerado a partir do SQL falhou na verificação de integridade.');
+      }
+
+      if (fs.existsSync(prevPath)) {
+        fs.unlinkSync(prevPath);
+      }
+    } catch (err) {
+      try {
+        if (this.db) {
+          this.db.close();
+          this.db = null;
+        }
+      } catch {
+        // Ignore close failure
+      }
+      if (fs.existsSync(prevPath)) {
+        try {
+          for (const suffix of ['-wal', '-shm']) {
+            const sidecar = `${this.sqlitePath}${suffix}`;
+            if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+          }
+          fs.renameSync(prevPath, this.sqlitePath);
+        } catch {
+          // Leave prevPath on disk for recovery
+        }
+      }
+      try {
+        if (!this.db && fs.existsSync(this.sqlitePath)) {
+          this.db = new DatabaseSync(this.sqlitePath);
+          this.db.exec('PRAGMA foreign_keys = ON;');
+        }
+      } catch {
+        // Ignore reopen failure
       }
       throw err;
     }
@@ -2597,6 +2817,8 @@ export class StarStudioDatabase {
       defeito: String(row.defeito ?? ''),
       observacoes: String(row.observacoes ?? ''),
       laudoTecnico: String(row.laudoTecnico ?? ''),
+      tecnicoNome: String(row.tecnico_nome ?? ''),
+      estoqueBaixado: Number(row.estoque_baixado ?? 0) === 1,
       proximaDataManutencao: row.proxima_data_manutencao
         ? String(row.proxima_data_manutencao)
         : null,

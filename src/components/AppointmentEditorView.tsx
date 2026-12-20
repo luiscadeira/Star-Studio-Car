@@ -120,6 +120,15 @@ const CATEGORY_TABS: CategoryFilter[] = [
   'Combo',
 ];
 
+function normalizeServiceCategory(raw?: string): ServiceCategory {
+  const val = (raw || '').trim().toLowerCase();
+  if (val.includes('higien')) return 'Higienização';
+  if (val.includes('polim') || val.includes('vitrif') || val.includes('encer')) return 'Polimento';
+  if (val.includes('combo') || val.includes('pacote')) return 'Combo';
+  if (val.includes('avulso')) return 'Avulso';
+  return 'Lavagem';
+}
+
 type EditorSectionKey = 'cliente' | 'servicos' | 'pagamento' | 'vistoria' | 'anotacoes';
 
 const ALL_SECTIONS: EditorSectionKey[] = [
@@ -465,23 +474,6 @@ export function AppointmentEditorView({
     });
   }, [activeCatalog, categoryFilter, serviceSearch]);
 
-  const visibleSqlServices = useMemo(() => {
-    const list = lookups?.servicos ?? [];
-    const q = serviceSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (s) =>
-        s.nome.toLowerCase().includes(q) ||
-        s.descricao.toLowerCase().includes(q) ||
-        String(s.idServicos) === q
-    );
-  }, [lookups?.servicos, serviceSearch]);
-
-  const selectedClientVehicles = useMemo(() => {
-    if (!selectedClienteId || !lookups?.carros) return [];
-    return lookups.carros.filter((v) => v.idClientes === selectedClienteId);
-  }, [lookups?.carros, selectedClienteId]);
-
   const selectedIds = useMemo(
     () => new Set(draft.services.map((s) => s.serviceId)),
     [draft.services]
@@ -497,17 +489,58 @@ export function AppointmentEditorView({
     [draft.services]
   );
 
-  const hasCatalogPriceDrift = useMemo(() => {
-    return draft.services.some((item) => {
-      const cat = catalog.find((c) => c.id === item.serviceId);
-      if (!cat) return false;
+  const visibleSqlServices = useMemo(() => {
+    const list = lookups?.servicos ?? [];
+    const q = serviceSearch.trim().toLowerCase();
+    return list.filter((s) => {
+      const isSelected = selectedDbServiceIds.has(s.idServicos);
+      if (s.ativo === false && !isSelected) return false;
+      const cat = normalizeServiceCategory(s.categoria);
+      if (categoryFilter !== 'Todos' && cat !== categoryFilter) return false;
+      if (!q) return true;
       return (
-        cat.priceCard !== item.priceCard ||
-        cat.pricePix !== item.pricePix ||
-        cat.name !== item.name
+        s.nome.toLowerCase().includes(q) ||
+        s.descricao.toLowerCase().includes(q) ||
+        cat.toLowerCase().includes(q) ||
+        String(s.idServicos) === q
       );
     });
-  }, [draft.services, catalog]);
+  }, [lookups?.servicos, selectedDbServiceIds, categoryFilter, serviceSearch]);
+
+  const selectedClientVehicles = useMemo(() => {
+    if (!selectedClienteId || !lookups?.carros) return [];
+    return lookups.carros.filter((v) => v.idClientes === selectedClienteId);
+  }, [lookups?.carros, selectedClienteId]);
+
+  const hasCatalogPriceDrift = useMemo(() => {
+    return draft.services.some((item) => {
+      const cat = catalog.find(
+        (c) => c.id === item.serviceId || (item.dbServiceId && c.dbServiceId === item.dbServiceId)
+      );
+      if (cat) {
+        return (
+          cat.priceCard !== item.priceCard ||
+          cat.pricePix !== item.pricePix ||
+          cat.name !== item.name
+        );
+      }
+      if (item.dbServiceId) {
+        const sqlSrv = lookups?.servicos.find((s) => s.idServicos === item.dbServiceId);
+        if (sqlSrv) {
+          const sqlPix =
+            sqlSrv.preco_pix !== undefined && Number.isFinite(sqlSrv.preco_pix)
+              ? Number(sqlSrv.preco_pix)
+              : Number((Number(sqlSrv.preco) * 0.9).toFixed(2));
+          return (
+            Number(sqlSrv.preco) !== item.priceCard ||
+            sqlPix !== item.pricePix ||
+            sqlSrv.nome !== item.name
+          );
+        }
+      }
+      return false;
+    });
+  }, [draft.services, catalog, lookups?.servicos]);
 
   const conflictingAppointments = useMemo(() => {
     if (isQuote || !draft.date || !draft.time || draft.status === 'cancelado') return [];
@@ -562,11 +595,17 @@ export function AppointmentEditorView({
 
   const totalDurationMin = useMemo(() => {
     return draft.services.reduce((sum, item) => {
-      const found = catalog.find((c) => c.id === item.serviceId);
+      const found = catalog.find(
+        (c) => c.id === item.serviceId || (item.dbServiceId && c.dbServiceId === item.dbServiceId)
+      );
+      const sqlFound = !found && item.dbServiceId
+        ? lookups?.servicos.find((s) => s.idServicos === item.dbServiceId)
+        : undefined;
       const qty = Math.max(1, Number(item.quantity) || 1);
-      return sum + (found?.durationMin ?? 60) * qty;
+      const dur = found?.durationMin ?? sqlFound?.duracao_min ?? 60;
+      return sum + dur * qty;
     }, 0);
-  }, [draft.services, catalog]);
+  }, [draft.services, catalog, lookups?.servicos]);
 
   const rawTotals = useMemo(() => calculateTotals(draft), [draft]);
 
@@ -727,7 +766,10 @@ export function AppointmentEditorView({
       return;
     }
     const basePrice = Math.max(0, Number(srv.preco) || 0);
-    const pixPrice = Number((basePrice * 0.9).toFixed(2));
+    const pixPrice =
+      srv.preco_pix !== undefined && Number.isFinite(srv.preco_pix)
+        ? Math.max(0, Number(srv.preco_pix))
+        : Number((basePrice * 0.9).toFixed(2));
     onChange({
       services: [
         ...draft.services,
@@ -735,7 +777,7 @@ export function AppointmentEditorView({
           serviceId: `db-srv-${srv.idServicos}`,
           dbServiceId: srv.idServicos,
           name: srv.nome,
-          category: 'Lavagem',
+          category: normalizeServiceCategory(srv.categoria),
           quantity: 1,
           priceCard: basePrice,
           pricePix: pixPrice,
@@ -747,9 +789,11 @@ export function AppointmentEditorView({
   const toggleCatalogService = (srv: StudioService) => {
     if (isLockedApproved) return;
     const exists = selectedIds.has(srv.id);
-    const matchedSql = lookups?.servicos.find(
-      (s) => s.nome.trim().toLowerCase() === srv.name.trim().toLowerCase()
-    );
+    const matchedSql = srv.dbServiceId
+      ? lookups?.servicos.find((s) => s.idServicos === srv.dbServiceId)
+      : lookups?.servicos.find(
+          (s) => s.nome.trim().toLowerCase() === srv.name.trim().toLowerCase()
+        );
     const next = exists
       ? draft.services.filter((s) => s.serviceId !== srv.id)
       : [
@@ -779,18 +823,39 @@ export function AppointmentEditorView({
 
   const handleSyncCatalogPrices = () => {
     const synced = draft.services.map((item) => {
-      const cat = catalog.find((c) => c.id === item.serviceId);
-      if (!cat) return item;
-      return {
-        ...item,
-        name: cat.name,
-        category: cat.category,
-        priceCard: cat.priceCard,
-        pricePix: cat.pricePix,
-      };
+      const cat = catalog.find(
+        (c) => c.id === item.serviceId || (item.dbServiceId && c.dbServiceId === item.dbServiceId)
+      );
+      if (cat) {
+        return {
+          ...item,
+          name: cat.name,
+          category: cat.category,
+          priceCard: cat.priceCard,
+          pricePix: cat.pricePix,
+        };
+      }
+      if (item.dbServiceId) {
+        const sqlSrv = lookups?.servicos.find((s) => s.idServicos === item.dbServiceId);
+        if (sqlSrv) {
+          const basePrice = Math.max(0, Number(sqlSrv.preco) || 0);
+          const pixPrice =
+            sqlSrv.preco_pix !== undefined && Number.isFinite(sqlSrv.preco_pix)
+              ? Math.max(0, Number(sqlSrv.preco_pix))
+              : Number((basePrice * 0.9).toFixed(2));
+          return {
+            ...item,
+            name: sqlSrv.nome,
+            category: normalizeServiceCategory(sqlSrv.categoria),
+            priceCard: basePrice,
+            pricePix: pixPrice,
+          };
+        }
+      }
+      return item;
     });
     onChange({ services: synced });
-    onNotify('Preços atualizados conforme a tabela de serviços');
+    onNotify('Preços atualizados conforme o catálogo unificado');
   };
 
   const handleClearServices = () => {
@@ -2644,7 +2709,11 @@ export function AppointmentEditorView({
                           <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                             {visibleSqlServices.map((srv) => {
                               const checked = selectedDbServiceIds.has(srv.idServicos);
-                              const pixApprox = Number(((Number(srv.preco) || 0) * 0.9).toFixed(2));
+                              const pixValue =
+                                srv.preco_pix !== undefined && Number.isFinite(srv.preco_pix)
+                                  ? Math.max(0, Number(srv.preco_pix))
+                                  : Number(((Number(srv.preco) || 0) * 0.9).toFixed(2));
+                              const catLabel = normalizeServiceCategory(srv.categoria);
                               return (
                                 <button
                                   key={srv.idServicos}
@@ -2681,7 +2750,7 @@ export function AppointmentEditorView({
                                   </div>
 
                                   <div className="mt-1 truncate text-[10px] text-[#6E7785] sm:text-[11px]">
-                                    SQL #{srv.idServicos}
+                                    {catLabel} · {formatDuration(srv.duracao_min ?? 60)}
                                     {srv.manutencao_obrigatoria && srv.intervalos_meses
                                       ? ` · Retorno ${srv.intervalos_meses}m`
                                       : ''}
@@ -2704,10 +2773,10 @@ export function AppointmentEditorView({
                                         </div>
                                         <div className="flex items-baseline justify-between gap-1.5">
                                           <span className="text-[10px] text-[#0E7A46] sm:text-[11px]">
-                                            Pix (-10%)
+                                            Pix
                                           </span>
                                           <span className="whitespace-nowrap font-mono text-[11px] font-semibold text-[#0E7A46] tabular-nums sm:text-xs">
-                                            {formatBRL(pixApprox)}
+                                            {formatBRL(pixValue)}
                                           </span>
                                         </div>
                                       </div>

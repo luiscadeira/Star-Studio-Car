@@ -35,6 +35,7 @@ export interface ZoneDamageMark {
 
 export interface StudioService {
   id: string;
+  dbServiceId?: number;
   name: string;
   category: ServiceCategory;
   priceCard: number;
@@ -381,6 +382,8 @@ export interface DbOsDetail {
   defeito: string;
   observacoes: string;
   laudoTecnico: string;
+  tecnicoNome?: string;
+  estoqueBaixado?: boolean;
   proximaDataManutencao: string | null;
   quantidadeMeses: number | null;
   bancoCouro: boolean | null;

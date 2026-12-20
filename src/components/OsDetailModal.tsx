@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { DbOsDetail, StudioSettings } from '../types';
 import type { DbEmitente } from '../utils/starModulesApi';
+import { addOsAnotacao } from '../utils/starModulesApi';
 import { DEFAULT_STUDIO_SETTINGS } from '../data/defaults';
 import { exportDbOsPdf } from '../utils/pdfExport';
 import { formatBRL, formatDateBR } from '../utils/whatsapp';
@@ -10,11 +11,13 @@ import {
   Calendar,
   Car,
   CheckCircle2,
+  Edit3,
   FileDown,
   FileText,
   Paperclip,
   Printer,
   Receipt,
+  Send,
   StickyNote,
   Wrench,
   X,
@@ -30,6 +33,9 @@ interface OsDetailModalProps {
   emitente?: DbEmitente | null;
   onClose: () => void;
   onOpenInEditor?: (os: DbOsDetail) => void;
+  onEditOs?: (os: DbOsDetail) => void;
+  onBillOs?: (os: DbOsDetail) => void;
+  onNoteAdded?: () => void;
   onPhotosChanged?: () => void;
 }
 
@@ -65,10 +71,23 @@ export function OsDetailModal({
   emitente = null,
   onClose,
   onOpenInEditor,
+  onEditOs,
+  onBillOs,
+  onNoteAdded,
   onPhotosChanged,
 }: OsDetailModalProps) {
   const [exportingPdf, setExportingPdf] = useState(false);
   const [photoFeedback, setPhotoFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [notes, setNotes] = useState<DbOsDetail['anotacoes']>(os?.anotacoes ?? []);
+  const [noteInput, setNoteInput] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState('');
+
+  useEffect(() => {
+    setNotes(os?.anotacoes ?? []);
+    setNoteInput('');
+    setNoteError('');
+  }, [os?.idOs, os?.anotacoes]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,6 +112,25 @@ export function OsDetailModal({
       await exportDbOsPdf(os, settings, emitente);
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleAddNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!os || savingNote) return;
+    const text = noteInput.trim();
+    if (!text) return;
+    setSavingNote(true);
+    setNoteError('');
+    try {
+      const res = await addOsAnotacao(os.idOs, text);
+      setNotes((prev) => [res.anotacao, ...prev]);
+      setNoteInput('');
+      onNoteAdded?.();
+    } catch (err) {
+      setNoteError(err instanceof Error ? err.message : 'Erro ao salvar anotação.');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -148,19 +186,44 @@ export function OsDetailModal({
                 </strong>{' '}
                 · {os.clienteNome}{' '}
                 <span className="font-mono text-[#6E7785] tabular-nums">
-                  (ID original #{os.clientes_id})
+                  (ID #{os.clientes_id})
                 </span>
+                {os.tecnicoNome ? ` · Téc.: ${os.tecnicoNome}` : ''}
               </p>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            {os && canCreateEdit && onEditOs && (
+              <button
+                type="button"
+                onClick={() => onEditOs(os)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8]"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-[#525B67]" />
+                <span>Editar OS</span>
+              </button>
+            )}
+            {os &&
+              canCreateEdit &&
+              onBillOs &&
+              !os.faturado &&
+              os.status.toLowerCase() !== 'cancelado' && (
+                <button
+                  type="button"
+                  onClick={() => onBillOs(os)}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#B7DFC9] bg-[#E7F3EC] px-3 py-1.5 text-xs font-semibold text-[#0E7A46] transition-colors hover:bg-[#D5ECDF]"
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  <span>Faturar OS</span>
+                </button>
+              )}
             {os && (
               <button
                 type="button"
                 disabled={exportingPdf}
                 onClick={() => void handleDownloadPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8] disabled:opacity-50"
               >
                 <FileDown className="h-3.5 w-3.5 text-[#9A5B13]" />
                 <span className="hidden sm:inline">{exportingPdf ? 'Gerando PDF...' : 'Baixar PDF'}</span>
@@ -171,7 +234,7 @@ export function OsDetailModal({
               <button
                 type="button"
                 onClick={() => onOpenInEditor(os)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8]"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4D9E2] bg-white px-3 py-1.5 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F3F5F8]"
               >
                 <Printer className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Abrir no editor / imprimir</span>
@@ -516,24 +579,57 @@ export function OsDetailModal({
               )}
 
               {/* Internal annotations */}
-              {os.anotacoes.length > 0 && (
+              {(notes.length > 0 || canCreateEdit) && (
                 <div className="rounded-lg border border-[#E3E6EC] p-3.5">
                   <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#111418]">
                     <StickyNote className="h-3.5 w-3.5 text-[#9A5B13]" />
-                    Anotações internas ({os.anotacoes.length})
+                    Anotações internas ({notes.length})
                   </h3>
-                  <ul className="mt-2 space-y-2 text-xs">
-                    {os.anotacoes.map((a) => (
-                      <li key={a.idAnotacoes} className="rounded-md bg-[#FAFBFD] p-2.5">
-                        <p className="text-[#111418]">{a.anotacao}</p>
-                        {a.dataHora && (
-                          <p className="mt-1 font-mono text-[10.5px] text-[#6E7785] tabular-nums">
-                            {formatDateTimeSafe(a.dataHora)}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+
+                  {canCreateEdit && (
+                    <form onSubmit={(e) => void handleAddNote(e)} className="mt-2.5 space-y-2">
+                      {noteError && (
+                        <p className="text-[11px] font-medium text-[#B42318]">{noteError}</p>
+                      )}
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                        <textarea
+                          rows={2}
+                          maxLength={1500}
+                          value={noteInput}
+                          onChange={(e) => setNoteInput(e.target.value)}
+                          placeholder="Adicionar anotação interna da equipe (somente ADM)..."
+                          className="w-full flex-1 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] p-2 text-xs text-[#111418] outline-none focus:border-[#9A5B13] focus:bg-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingNote || !noteInput.trim()}
+                          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#111418] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#232932] disabled:opacity-45"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>{savingNote ? 'Salvando...' : 'Adicionar'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {notes.length === 0 ? (
+                    <p className="mt-2 text-xs text-[#6E7785]">
+                      Nenhuma anotação interna registrada nesta OS.
+                    </p>
+                  ) : (
+                    <ul className="mt-2.5 space-y-2 text-xs">
+                      {notes.map((a) => (
+                        <li key={a.idAnotacoes} className="rounded-md bg-[#FAFBFD] p-2.5">
+                          <p className="whitespace-pre-line text-[#111418]">{a.anotacao}</p>
+                          {a.dataHora && (
+                            <p className="mt-1 font-mono text-[10.5px] text-[#6E7785] tabular-nums">
+                              {formatDateTimeSafe(a.dataHora)}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 

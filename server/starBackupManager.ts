@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { extractDumpTableNames, parseSqlInsertTable } from './sqlDumpParser.ts';
 import type { StarStudioDatabase } from './starDatabase.ts';
 
-export type BackupKind = 'manual' | 'auto' | 'pre_restore' | 'original_sql';
+export type BackupKind = 'manual' | 'auto' | 'pre_restore' | 'original_sql' | 'imported';
 
 export interface BackupRowsSummary {
   clientes: number;
@@ -185,6 +186,38 @@ function inspectSqliteFile(filePath: string): {
   }
 }
 
+const SQLITE_HEADER_PREFIX = Buffer.from('SQLite format 3\0', 'ascii');
+const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
+
+function inspectSqlBuffer(rawBuf: Buffer): {
+  ok: boolean;
+  integrityDetail: string;
+  tablesCount: number;
+  rowsSummary: BackupRowsSummary;
+} {
+  const rawSql = rawBuf.toString('utf8').replace(/^\uFEFF/, '');
+  const tables = extractDumpTableNames(rawSql);
+  const hasSqlStatements = /INSERT INTO/i.test(rawSql);
+  const rowsSummary: BackupRowsSummary = {
+    clientes: parseSqlInsertTable(rawSql, 'clientes').length,
+    carros: parseSqlInsertTable(rawSql, 'carros').length,
+    os: parseSqlInsertTable(rawSql, 'os').length,
+    lancamentos: parseSqlInsertTable(rawSql, 'lancamentos').length,
+    agendamentos: parseSqlInsertTable(rawSql, 'agendamentos').length,
+    usuarios: parseSqlInsertTable(rawSql, 'usuarios').length,
+  };
+  const hasOperationalRows =
+    rowsSummary.clientes + rowsSummary.carros + rowsSummary.os > 0 ||
+    parseSqlInsertTable(rawSql, 'servicos').length > 0;
+  const ok = rawBuf.length > 0 && hasSqlStatements && hasOperationalRows;
+  return {
+    ok,
+    integrityDetail: ok ? 'sql_valido' : 'sql_sem_registros_validos',
+    tablesCount: tables.length,
+    rowsSummary,
+  };
+}
+
 export class StarBackupManager {
   private readonly starDb: StarStudioDatabase;
   private readonly backupsDir: string;
@@ -245,6 +278,7 @@ export class StarBackupManager {
     if (IMMUTABLE_FILES.has(filename)) return 'original_sql';
     if (filename.startsWith('auto_')) return 'auto';
     if (filename.startsWith('pre_restore_')) return 'pre_restore';
+    if (filename.startsWith('imported_')) return 'imported';
     if (filename.endsWith('.sql')) return 'original_sql';
     return 'manual';
   }
@@ -348,6 +382,16 @@ export class StarBackupManager {
           } catch {
             lastVerifyOk = false;
           }
+        } else {
+          try {
+            const inspectedSql = inspectSqlBuffer(fs.readFileSync(fullPath));
+            rowsSummary = inspectedSql.rowsSummary;
+            tablesCount = inspectedSql.tablesCount;
+            lastVerifiedAt = new Date().toISOString();
+            lastVerifyOk = inspectedSql.ok;
+          } catch {
+            lastVerifyOk = false;
+          }
         }
         entry = {
           kind: this.inferKind(filename),
@@ -376,7 +420,7 @@ export class StarBackupManager {
         createdBy: entry.createdBy,
         note: entry.note,
         immutable: IMMUTABLE_FILES.has(filename),
-        restorable: format === 'sqlite',
+        restorable: format === 'sqlite' || format === 'sql',
         rowsSummary: entry.rowsSummary,
         tablesCount: entry.tablesCount,
         lastVerifiedAt: entry.lastVerifiedAt,
@@ -581,10 +625,11 @@ export class StarBackupManager {
       tablesCount = inspected.tablesCount;
       ok = inspected.ok && checksumMatches !== false;
     } else {
-      const content = fs.readFileSync(fullPath, 'utf8');
-      const hasSqlStatements = /CREATE TABLE|INSERT INTO/i.test(content);
-      ok = stat.size > 0 && hasSqlStatements && checksumMatches !== false;
-      integrityDetail = ok ? 'sql_valido' : 'sql_incompleto';
+      const inspectedSql = inspectSqlBuffer(fs.readFileSync(fullPath));
+      tablesCount = inspectedSql.tablesCount;
+      rowsSummary = inspectedSql.rowsSummary;
+      ok = stat.size > 0 && inspectedSql.ok && checksumMatches !== false;
+      integrityDetail = ok ? inspectedSql.integrityDetail : 'sql_incompleto';
     }
 
     meta[filename] = {
@@ -615,14 +660,184 @@ export class StarBackupManager {
     };
   }
 
-  public restoreBackup(rawFilename: string, actorName: string): {
+  private captureAdminSnapshot(actorEmail?: string, bearerToken?: string): {
+    tokenHash: string | null;
+    adminRow: {
+      nome: string;
+      email: string;
+      senha: string;
+      telefone: string;
+      celular: string;
+      dataCadastro: string | null;
+    } | null;
+  } {
+    let tokenHash: string | null = null;
+    if (bearerToken && bearerToken.trim()) {
+      tokenHash = crypto.createHash('sha256').update(bearerToken.trim()).digest('hex');
+    }
+    let adminRow: {
+      nome: string;
+      email: string;
+      senha: string;
+      telefone: string;
+      celular: string;
+      dataCadastro: string | null;
+    } | null = null;
+    if (actorEmail) {
+      try {
+        const db = this.starDb.getConnection();
+        const row = db
+          .prepare(
+            `SELECT nome, email, senha, telefone, celular, dataCadastro
+             FROM usuarios
+             WHERE LOWER(email) = LOWER(?) AND situacao = 1
+             LIMIT 1`
+          )
+          .get(actorEmail.trim()) as
+          | {
+              nome: string;
+              email: string;
+              senha: string;
+              telefone: string;
+              celular: string;
+              dataCadastro: string | null;
+            }
+          | undefined;
+        if (row) adminRow = row;
+      } catch {
+        // Ignore if table not present
+      }
+    }
+    return { tokenHash, adminRow };
+  }
+
+  private finalizeRestoredUsersAndSession(
+    rawSqlBuffer: Buffer | null,
+    snapshot: ReturnType<StarBackupManager['captureAdminSnapshot']>,
+    actorEmail?: string
+  ): boolean {
+    const db = this.starDb.getConnection();
+
+    // If SQL dump had no users imported automatically via starAuth.backupSqlPath, import from dump or keep admin
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM usuarios').get() as
+      | { cnt?: number }
+      | undefined;
+    if (Number(countRow?.cnt ?? 0) === 0) {
+      if (rawSqlBuffer) {
+        const sqlText = rawSqlBuffer.toString('utf8').replace(/^\uFEFF/, '');
+        const userRows = parseSqlInsertTable(sqlText, 'usuarios');
+        const permRows = parseSqlInsertTable(sqlText, 'permissoes');
+        if (userRows.length > 0) {
+          const insPerm = db.prepare(`
+            INSERT OR IGNORE INTO permissoes (idPermissao, nome, permissoes, situacao, data)
+            VALUES (?, ?, '{}', ?, ?)
+          `);
+          for (const p of permRows) {
+            const idP = Math.trunc(Number(p.idPermissao || 1));
+            insPerm.run(
+              idP,
+              String(p.nome ?? (idP === 1 ? 'Administrador' : 'Usuário')),
+              Math.trunc(Number(p.situacao ?? 1)),
+              p.data ? String(p.data) : null
+            );
+          }
+          const insUser = db.prepare(`
+            INSERT OR IGNORE INTO usuarios (
+              idUsuarios, nome, email, senha, telefone, celular, situacao, dataCadastro, permissoes_id, permissoes_custom, dataExpiracao
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+          `);
+          for (const u of userRows) {
+            const id = Math.trunc(Number(u.idUsuarios || 0));
+            const email = String(u.email ?? '').trim().toLowerCase();
+            const senha = String(u.senha ?? '').trim();
+            if (!id || !email || !senha) continue;
+            const permId = Math.trunc(Number(u.permissoes_id || 1));
+            insPerm.run(permId, permId === 1 ? 'Administrador' : 'Usuário', 1, null);
+            insUser.run(
+              id,
+              String(u.nome ?? '').trim() || 'Administrador',
+              email,
+              senha,
+              String(u.telefone ?? '').trim(),
+              String(u.celular ?? '').trim(),
+              Math.trunc(Number(u.situacao ?? 1)),
+              u.dataCadastro ? String(u.dataCadastro) : null,
+              permId,
+              u.dataExpiracao ? String(u.dataExpiracao) : null
+            );
+          }
+        }
+      }
+
+      const afterSqlCount = Number(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM usuarios').get() as { cnt?: number } | undefined)
+          ?.cnt ?? 0
+      );
+      if (afterSqlCount === 0 && snapshot.adminRow) {
+        const today = new Date().toISOString().slice(0, 10);
+        db.prepare(
+          `INSERT OR IGNORE INTO permissoes (idPermissao, nome, permissoes, situacao, data)
+           VALUES (1, 'Administrador', '{}', 1, ?)`
+        ).run(today);
+        db.prepare(
+          `INSERT INTO usuarios (nome, email, senha, telefone, celular, situacao, dataCadastro, permissoes_id, permissoes_custom)
+           VALUES (?, ?, ?, ?, ?, 1, ?, 1, '')`
+        ).run(
+          snapshot.adminRow.nome,
+          snapshot.adminRow.email,
+          snapshot.adminRow.senha,
+          snapshot.adminRow.telefone || '',
+          snapshot.adminRow.celular || '',
+          snapshot.adminRow.dataCadastro || today
+        );
+      }
+    }
+
+    // Keep current admin session alive only if the same active admin exists in the restored database
+    if (!snapshot.tokenHash || !actorEmail) return false;
+    try {
+      const existingSession = db
+        .prepare('SELECT usuario_id FROM auth_sessions WHERE token_hash = ? AND expires_at > ?')
+        .get(snapshot.tokenHash, Date.now()) as { usuario_id?: number } | undefined;
+      if (existingSession?.usuario_id) return true;
+
+      const restoredAdmin = db
+        .prepare(
+          `SELECT idUsuarios
+           FROM usuarios
+           WHERE LOWER(email) = LOWER(?) AND situacao = 1 AND permissoes_id = 1
+           LIMIT 1`
+        )
+        .get(actorEmail.trim()) as { idUsuarios?: number } | undefined;
+
+      if (!restoredAdmin?.idUsuarios) return false;
+      const now = Date.now();
+      db.prepare(
+        `INSERT OR REPLACE INTO auth_sessions (token_hash, usuario_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`
+      ).run(snapshot.tokenHash, restoredAdmin.idUsuarios, now, now + 12 * 60 * 60 * 1000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public restoreBackup(
+    rawFilename: string,
+    actorName: string,
+    actorEmail?: string,
+    bearerToken?: string
+  ): {
     restoredFile: string;
     safetyBackup: BackupFileItem;
     stats: BackupRowsSummary;
+    sessionPreserved: boolean;
   } {
     const { filename, fullPath } = this.resolveBackupPath(rawFilename);
-    if (!filename.toLowerCase().endsWith('.sqlite')) {
-      throw new Error('A restauração automática aceita apenas snapshots .sqlite verificados.');
+    const isSqlite = filename.toLowerCase().endsWith('.sqlite');
+    const isSql = filename.toLowerCase().endsWith('.sql');
+    if (!isSqlite && !isSql) {
+      throw new Error('A restauração aceita apenas arquivos .sqlite ou .sql verificados.');
     }
 
     // 1. Validate target backup integrity BEFORE altering live database
@@ -633,6 +848,8 @@ export class StarBackupManager {
       );
     }
 
+    const adminSnapshot = this.captureAdminSnapshot(actorEmail, bearerToken);
+
     // 2. Always capture a safety backup of the current live database first
     const safetyBackup = this.createBackup(
       'pre_restore',
@@ -640,18 +857,168 @@ export class StarBackupManager {
       `Backup automático antes de restaurar ${filename}`
     );
 
-    // 3. Atomically swap the live database file and reopen connection
-    this.starDb.replaceLiveDatabase(fullPath);
+    // 3. Atomically swap/import and reinitialize auth/portal/CMS tables
+    let rawSqlBuffer: Buffer | null = null;
+    if (isSqlite) {
+      this.starDb.replaceLiveDatabase(fullPath);
+    } else {
+      rawSqlBuffer = fs.readFileSync(fullPath);
+      this.starDb.importSqlDumpSafely(rawSqlBuffer, check.sha256, filename);
+    }
 
-    // 4. Re-ensure auth / portal / CMS auxiliary tables exist on older snapshots
     if (this.onAfterRestore) {
       this.onAfterRestore();
     }
 
+    const sessionPreserved = this.finalizeRestoredUsersAndSession(
+      rawSqlBuffer,
+      adminSnapshot,
+      actorEmail
+    );
+
+    // Read actual live stats after restore
+    const liveStats = this.listBackups().dbStats.rowsSummary;
+
     return {
       restoredFile: filename,
       safetyBackup,
-      stats: check.rowsSummary,
+      stats: liveStats,
+      sessionPreserved,
+    };
+  }
+
+  public importExternalBackup(params: {
+    rawBuffer: Buffer;
+    originalFilename: string;
+    actorName: string;
+    actorEmail?: string;
+    bearerToken?: string;
+    note?: string;
+    restoreNow: boolean;
+  }): {
+    importedBackup: BackupFileItem;
+    restored: boolean;
+    safetyBackup?: BackupFileItem;
+    stats?: BackupRowsSummary;
+    sessionPreserved?: boolean;
+  } {
+    const { rawBuffer, originalFilename, actorName, actorEmail, bearerToken, note, restoreNow } =
+      params;
+
+    if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
+      throw new Error('O arquivo enviado está vazio.');
+    }
+    if (rawBuffer.length > MAX_IMPORT_BYTES) {
+      throw new Error('Arquivo muito grande (limite máximo de 100 MB).');
+    }
+
+    const baseOriginal = path.basename(String(originalFilename || '').trim());
+    const lowerExt = path.extname(baseOriginal).toLowerCase();
+    if (lowerExt !== '.sqlite' && lowerExt !== '.sql') {
+      throw new Error('Formato não suportado. Envie um arquivo .sqlite ou .sql válido.');
+    }
+
+    fs.mkdirSync(this.backupsDir, { recursive: true });
+    const now = new Date();
+    const suffix = crypto.randomBytes(2).toString('hex');
+    const filename = `imported_${formatStamp(now)}_${suffix}${lowerExt}`;
+    const finalPath = safeJoin(this.backupsDir, filename);
+    const tmpPath = safeJoin(this.backupsDir, `.${filename}.tmp`);
+
+    let rowsSummary: BackupRowsSummary;
+    let tablesCount: number;
+
+    try {
+      if (lowerExt === '.sqlite') {
+        if (
+          rawBuffer.length < SQLITE_HEADER_PREFIX.length ||
+          !rawBuffer.subarray(0, SQLITE_HEADER_PREFIX.length).equals(SQLITE_HEADER_PREFIX)
+        ) {
+          throw new Error('O arquivo selecionado não possui cabeçalho SQLite válido.');
+        }
+        fs.writeFileSync(tmpPath, rawBuffer);
+        const inspected = inspectSqliteFile(tmpPath);
+        if (!inspected.ok) {
+          const missingText =
+            inspected.missingTables.length > 0
+              ? ` (tabelas ausentes: ${inspected.missingTables.join(', ')})`
+              : '';
+          throw new Error(
+            `Arquivo SQLite inválido ou incompatível: ${inspected.integrityDetail}${missingText}.`
+          );
+        }
+        rowsSummary = inspected.rowsSummary;
+        tablesCount = inspected.tablesCount;
+      } else {
+        const inspectedSql = inspectSqlBuffer(rawBuffer);
+        if (!inspectedSql.ok) {
+          throw new Error(
+            'O arquivo .sql não contém dados válidos (clientes, veículos ou OS) do Star Studio Car.'
+          );
+        }
+        fs.writeFileSync(tmpPath, rawBuffer);
+        rowsSummary = inspectedSql.rowsSummary;
+        tablesCount = inspectedSql.tablesCount;
+      }
+
+      fs.renameSync(tmpPath, finalPath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+
+    const stat = fs.statSync(finalPath);
+    const sha256 = sha256File(finalPath);
+    const cleanNote =
+      String(note ?? '').trim().slice(0, 180) || `Importado manualmente (${baseOriginal})`;
+
+    const meta = this.readMeta();
+    const entry: BackupMetaEntry = {
+      kind: 'imported',
+      sha256,
+      createdAt: now.toISOString(),
+      createdBy: String(actorName || 'Administrador').trim().slice(0, 80),
+      note: cleanNote,
+      rowsSummary,
+      tablesCount,
+      lastVerifiedAt: now.toISOString(),
+      lastVerifyOk: true,
+    };
+    meta[filename] = entry;
+    this.writeMeta(meta);
+
+    const importedBackup: BackupFileItem = {
+      filename,
+      kind: 'imported',
+      format: lowerExt === '.sqlite' ? 'sqlite' : 'sql',
+      sizeBytes: stat.size,
+      sha256,
+      createdAt: entry.createdAt,
+      createdBy: entry.createdBy,
+      note: entry.note,
+      immutable: false,
+      restorable: true,
+      rowsSummary,
+      tablesCount,
+      lastVerifiedAt: entry.lastVerifiedAt,
+      lastVerifyOk: true,
+    };
+
+    if (!restoreNow) {
+      return { importedBackup, restored: false };
+    }
+
+    const restoredResult = this.restoreBackup(filename, actorName, actorEmail, bearerToken);
+    return {
+      importedBackup,
+      restored: true,
+      safetyBackup: restoredResult.safetyBackup,
+      stats: restoredResult.stats,
+      sessionPreserved: restoredResult.sessionPreserved,
     };
   }
 

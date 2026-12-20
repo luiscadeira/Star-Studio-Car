@@ -6,11 +6,13 @@ import {
   createSqlService,
   fetchLookups,
   fetchServiceRecipes,
+  syncQuickCatalogToSql,
   updateSqlServiceRecipe,
 } from '../utils/starModulesApi';
 import { formatBRL, formatDuration } from '../utils/whatsapp';
 import {
   AlertCircle,
+  ArrowDownUp,
   Check,
   Database,
   Edit3,
@@ -33,11 +35,22 @@ interface ServicesCatalogViewProps {
   onUpdate: (id: string, patch: Partial<StudioService>) => void;
   onDelete: (id: string) => void;
   onRestoreDefaults: () => void;
+  onReplaceCatalogFromSql?: (next: StudioService[]) => void;
+  onDataChanged?: () => void;
   onNotify?: (message: string, isError?: boolean) => void;
 }
 
 const CATEGORIES: ServiceCategory[] = ['Lavagem', 'Higienização', 'Polimento', 'Combo'];
 type CategoryFilter = 'Todos' | ServiceCategory;
+
+function normalizeServiceCategory(raw?: string): ServiceCategory {
+  const val = (raw || '').trim().toLowerCase();
+  if (val.includes('higien')) return 'Higienização';
+  if (val.includes('polim') || val.includes('vitrif') || val.includes('encer')) return 'Polimento';
+  if (val.includes('combo') || val.includes('pacote')) return 'Combo';
+  if (val.includes('avulso')) return 'Avulso';
+  return 'Lavagem';
+}
 
 export function ServicesCatalogView({
   canCreateEdit = true,
@@ -48,6 +61,8 @@ export function ServicesCatalogView({
   onUpdate,
   onDelete,
   onRestoreDefaults,
+  onReplaceCatalogFromSql,
+  onDataChanged,
   onNotify,
 }: ServicesCatalogViewProps) {
   const [tab, setTab] = useState<'rapida' | 'sql'>('sql');
@@ -71,20 +86,29 @@ export function ServicesCatalogView({
   const [sqlLoading, setSqlLoading] = useState(true);
   const [sqlError, setSqlError] = useState('');
   const [sqlSearch, setSqlSearch] = useState('');
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
 
   // Create new SQL Service form
   const [showNewSqlForm, setShowNewSqlForm] = useState(false);
   const [sqlNewNome, setSqlNewNome] = useState('');
+  const [sqlNewCategoria, setSqlNewCategoria] = useState<ServiceCategory>('Lavagem');
   const [sqlNewPreco, setSqlNewPreco] = useState('');
+  const [sqlNewPrecoPix, setSqlNewPrecoPix] = useState('');
+  const [sqlNewDuracao, setSqlNewDuracao] = useState('60');
   const [sqlNewDesc, setSqlNewDesc] = useState('');
   const [sqlNewManut, setSqlNewManut] = useState(false);
   const [sqlNewIntervalo, setSqlNewIntervalo] = useState('6');
+  const [sqlNewAtivo, setSqlNewAtivo] = useState(true);
   const [creatingSql, setCreatingSql] = useState(false);
 
   // Edit SQL Service + Recipe state
   const [editingSqlId, setEditingSqlId] = useState<number | null>(null);
   const [editNome, setEditNome] = useState('');
+  const [editCategoria, setEditCategoria] = useState<ServiceCategory>('Lavagem');
   const [editPreco, setEditPreco] = useState('');
+  const [editPrecoPix, setEditPrecoPix] = useState('');
+  const [editDuracao, setEditDuracao] = useState('60');
+  const [editAtivo, setEditAtivo] = useState(true);
   const [editDesc, setEditDesc] = useState('');
   const [editManut, setEditManut] = useState(false);
   const [editIntervalo, setEditIntervalo] = useState('');
@@ -101,8 +125,10 @@ export function ServicesCatalogView({
       const [recipes, lookups] = await Promise.all([fetchServiceRecipes(), fetchLookups()]);
       setSqlServices(recipes);
       setSqlProducts(lookups.produtos);
+      return recipes;
     } catch (err) {
       setSqlError(err instanceof Error ? err.message : 'Erro ao carregar serviços SQL.');
+      return null;
     } finally {
       setSqlLoading(false);
     }
@@ -119,6 +145,7 @@ export function ServicesCatalogView({
       (s) =>
         s.nome.toLowerCase().includes(q) ||
         s.descricao.toLowerCase().includes(q) ||
+        s.categoria.toLowerCase().includes(q) ||
         s.tags.toLowerCase().includes(q)
     );
   }, [sqlServices, sqlSearch]);
@@ -126,7 +153,11 @@ export function ServicesCatalogView({
   const openEditRecipe = (srv: DbServiceRecipeRow) => {
     setEditingSqlId(srv.idServicos);
     setEditNome(srv.nome);
+    setEditCategoria(normalizeServiceCategory(srv.categoria || srv.tags));
     setEditPreco(String(srv.preco));
+    setEditPrecoPix(String(srv.preco_pix ?? Number((srv.preco * 0.9).toFixed(2))));
+    setEditDuracao(String(srv.duracao_min ?? 60));
+    setEditAtivo(srv.ativo !== false);
     setEditDesc(srv.descricao);
     setEditManut(srv.manutencao_obrigatoria);
     setEditIntervalo(srv.intervalos_meses || '');
@@ -165,10 +196,93 @@ export function ServicesCatalogView({
     setPickedProdutoId('');
   };
 
+  const handlePullSqlToQuickCatalog = useCallback(
+    (sourceRows: DbServiceRecipeRow[] = sqlServices, silent = false) => {
+      if (!onReplaceCatalogFromSql || sourceRows.length === 0) return;
+      const existingByDbId = new Map<number, StudioService>();
+      const existingByName = new Map<string, StudioService>();
+      for (const item of services) {
+        if (item.dbServiceId) existingByDbId.set(item.dbServiceId, item);
+        existingByName.set(item.name.trim().toLowerCase(), item);
+      }
+
+      const next: StudioService[] = sourceRows.map((srv) => {
+        const matched =
+          existingByDbId.get(srv.idServicos) ??
+          existingByName.get(srv.nome.trim().toLowerCase());
+        const basePrice = Math.max(0, Number(srv.preco) || 0);
+        const pixPrice = Number.isFinite(srv.preco_pix)
+          ? Math.max(0, Number(srv.preco_pix))
+          : Number((basePrice * 0.9).toFixed(2));
+        return {
+          id: matched?.id ?? `db-srv-${srv.idServicos}`,
+          dbServiceId: srv.idServicos,
+          name: srv.nome,
+          category: normalizeServiceCategory(srv.categoria || srv.tags),
+          priceCard: basePrice,
+          pricePix: pixPrice,
+          durationMin: Math.max(10, Math.trunc(Number(srv.duracao_min ?? 60) || 60)),
+          active: srv.ativo !== false,
+        };
+      });
+
+      // Keep local-only services that have no SQL counterpart yet
+      const sqlNames = new Set(sourceRows.map((s) => s.nome.trim().toLowerCase()));
+      const sqlIds = new Set(sourceRows.map((s) => s.idServicos));
+      for (const item of services) {
+        if (
+          (!item.dbServiceId || !sqlIds.has(item.dbServiceId)) &&
+          !sqlNames.has(item.name.trim().toLowerCase())
+        ) {
+          next.push(item);
+        }
+      }
+
+      onReplaceCatalogFromSql(next);
+      if (!silent) {
+        onNotify?.(`Tabela rápida sincronizada com ${sourceRows.length} serviços do banco SQL.`);
+      }
+    },
+    [onNotify, onReplaceCatalogFromSql, services, sqlServices]
+  );
+
+  const handlePushQuickCatalogToSql = async () => {
+    if (syncingCatalog || !canCreateEdit) return;
+    setSyncingCatalog(true);
+    try {
+      const res = await syncQuickCatalogToSql(services);
+      const mapByLocalId = new Map(res.synced.map((entry) => [entry.localId, entry.idServicos]));
+      if (onReplaceCatalogFromSql) {
+        onReplaceCatalogFromSql(
+          services.map((srv) => {
+            const dbId = mapByLocalId.get(srv.id);
+            return dbId ? { ...srv, dbServiceId: dbId } : srv;
+          })
+        );
+      }
+      await loadSql();
+      onDataChanged?.();
+      onNotify?.(
+        `Catálogo unificado no SQL (${res.created} criados, ${res.updated} atualizados).`
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Erro ao sincronizar catálogo.', true);
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
+
   const handleSaveSqlRecipe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSqlId || savingRecipe) return;
     const precoNum = Number.parseFloat(editPreco.replace(',', '.'));
+    const safeCard = Number.isFinite(precoNum) ? Math.max(0, precoNum) : 0;
+    const pixRaw = Number.parseFloat(editPrecoPix.replace(',', '.'));
+    const safePix = editPrecoPix.trim() && Number.isFinite(pixRaw)
+      ? Math.max(0, pixRaw)
+      : Number((safeCard * 0.9).toFixed(2));
+    const safeDur = Math.max(10, Math.min(2880, Number.parseInt(editDuracao, 10) || 60));
+
     if (!editNome.trim()) {
       onNotify?.('Informe o nome do serviço.', true);
       return;
@@ -178,7 +292,11 @@ export function ServicesCatalogView({
       await updateSqlServiceRecipe(editingSqlId, {
         nome: editNome.trim(),
         descricao: editDesc.trim(),
-        preco: Number.isFinite(precoNum) ? Math.max(0, precoNum) : 0,
+        preco: safeCard,
+        preco_pix: safePix,
+        categoria: editCategoria,
+        duracao_min: safeDur,
+        ativo: editAtivo,
         manutencao_obrigatoria: editManut,
         intervalos_meses: editIntervalo.trim(),
         insumos: editInsumos.map((ins) => ({
@@ -186,9 +304,37 @@ export function ServicesCatalogView({
           quantidade: ins.quantidade,
         })),
       });
+
+      if (onReplaceCatalogFromSql) {
+        const idx = services.findIndex(
+          (item) =>
+            item.dbServiceId === editingSqlId ||
+            item.name.trim().toLowerCase() === editNome.trim().toLowerCase()
+        );
+        if (idx >= 0) {
+          onReplaceCatalogFromSql(
+            services.map((item, i) =>
+              i === idx
+                ? {
+                    ...item,
+                    dbServiceId: editingSqlId,
+                    name: editNome.trim(),
+                    category: editCategoria,
+                    priceCard: safeCard,
+                    pricePix: safePix,
+                    durationMin: safeDur,
+                    active: editAtivo,
+                  }
+                : item
+            )
+          );
+        }
+      }
+
       setEditingSqlId(null);
       onNotify?.('Serviço SQL e receita de insumos atualizados!');
       await loadSql();
+      onDataChanged?.();
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Erro ao salvar receita.', true);
     } finally {
@@ -199,27 +345,57 @@ export function ServicesCatalogView({
   const handleCreateSqlSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creatingSql) return;
-    const precoNum = Number.parseFloat(sqlNewPreco.replace(',', '.')) || 0;
+    const precoNum = Math.max(0, Number.parseFloat(sqlNewPreco.replace(',', '.')) || 0);
+    const pixRaw = Number.parseFloat(sqlNewPrecoPix.replace(',', '.'));
+    const safePix = sqlNewPrecoPix.trim() && Number.isFinite(pixRaw)
+      ? Math.max(0, pixRaw)
+      : Number((precoNum * 0.9).toFixed(2));
+    const safeDur = Math.max(10, Math.min(2880, Number.parseInt(sqlNewDuracao, 10) || 60));
+
     if (sqlNewNome.trim().length < 2) {
       onNotify?.('Informe o nome do novo serviço SQL.', true);
       return;
     }
     setCreatingSql(true);
     try {
-      await createSqlService({
+      const res = await createSqlService({
         nome: sqlNewNome.trim(),
         descricao: sqlNewDesc.trim(),
-        preco: Math.max(0, precoNum),
+        preco: precoNum,
+        preco_pix: safePix,
+        categoria: sqlNewCategoria,
+        duracao_min: safeDur,
+        ativo: sqlNewAtivo,
         manutencao_obrigatoria: sqlNewManut,
         intervalos_meses: sqlNewManut ? sqlNewIntervalo.trim() || '6' : '',
       });
+      if (onReplaceCatalogFromSql) {
+        onReplaceCatalogFromSql([
+          ...services,
+          {
+            id: `db-srv-${res.idServicos}`,
+            dbServiceId: res.idServicos,
+            name: sqlNewNome.trim(),
+            category: sqlNewCategoria,
+            priceCard: precoNum,
+            pricePix: safePix,
+            durationMin: safeDur,
+            active: sqlNewAtivo,
+          },
+        ]);
+      }
       setSqlNewNome('');
+      setSqlNewCategoria('Lavagem');
       setSqlNewPreco('');
+      setSqlNewPrecoPix('');
+      setSqlNewDuracao('60');
       setSqlNewDesc('');
       setSqlNewManut(false);
+      setSqlNewAtivo(true);
       setShowNewSqlForm(false);
-      onNotify?.('Novo serviço cadastrado no banco SQL!');
+      onNotify?.('Novo serviço cadastrado no banco SQL e vinculado ao orçamento!');
       await loadSql();
+      onDataChanged?.();
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Erro ao criar serviço SQL.', true);
     } finally {
@@ -329,7 +505,7 @@ export function ServicesCatalogView({
               placeholder="Buscar serviço SQL ou tag..."
               className="h-9 min-w-[220px] flex-1 rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-xs text-[#111418] outline-none focus:border-[#9A5B13] focus:bg-white"
             />
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void loadSql()}
@@ -339,6 +515,16 @@ export function ServicesCatalogView({
                 <RefreshCw className={`h-3.5 w-3.5 ${sqlLoading ? 'animate-spin' : ''}`} />
                 <span>Atualizar</span>
               </button>
+              {canCreateEdit && onReplaceCatalogFromSql && sqlServices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handlePullSqlToQuickCatalog(sqlServices, false)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D9B88C] bg-[#FBF4EB] px-3 text-xs font-semibold text-[#9A5B13] hover:bg-[#F6E9D7]"
+                >
+                  <ArrowDownUp className="h-3.5 w-3.5" />
+                  <span>Sincronizar Tabela Rápida</span>
+                </button>
+              )}
               {canCreateEdit && (
                 <button
                   type="button"
@@ -374,7 +560,7 @@ export function ServicesCatalogView({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-6">
                 <div className="sm:col-span-2">
                   <label className="mb-1 block font-medium text-[#525B67]">Nome do serviço *</label>
                   <input
@@ -387,7 +573,22 @@ export function ServicesCatalogView({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-[#525B67]">Preço base (R$)</label>
+                  <label className="mb-1 block font-medium text-[#525B67]">Categoria</label>
+                  <select
+                    value={sqlNewCategoria}
+                    onChange={(e) => setSqlNewCategoria(e.target.value as ServiceCategory)}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-[#111418]"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value="Avulso">Avulso</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#525B67]">Cartão (R$)</label>
                   <input
                     type="number"
                     step="0.01"
@@ -395,10 +596,43 @@ export function ServicesCatalogView({
                     value={sqlNewPreco}
                     onChange={(e) => setSqlNewPreco(e.target.value)}
                     placeholder="0,00"
-                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418]"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418] tabular-nums"
                   />
                 </div>
                 <div>
+                  <label className="mb-1 block font-medium text-[#525B67]">Pix (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={sqlNewPrecoPix}
+                    onChange={(e) => setSqlNewPrecoPix(e.target.value)}
+                    placeholder="Auto (-10%)"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#525B67]">Duração (min)</label>
+                  <input
+                    type="number"
+                    step="5"
+                    min="10"
+                    value={sqlNewDuracao}
+                    onChange={(e) => setSqlNewDuracao(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418] tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block font-medium text-[#525B67]">Descrição</label>
+                  <input
+                    type="text"
+                    value={sqlNewDesc}
+                    onChange={(e) => setSqlNewDesc(e.target.value)}
+                    placeholder="Detalhes do procedimento..."
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-[#111418]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
                   <label className="mb-1 block font-medium text-[#525B67]">Retorno (meses)</label>
                   <div className="flex h-9 items-center gap-2">
                     <input
@@ -418,15 +652,16 @@ export function ServicesCatalogView({
                     />
                   </div>
                 </div>
-                <div className="sm:col-span-4">
-                  <label className="mb-1 block font-medium text-[#525B67]">Descrição</label>
-                  <input
-                    type="text"
-                    value={sqlNewDesc}
-                    onChange={(e) => setSqlNewDesc(e.target.value)}
-                    placeholder="Detalhes do procedimento..."
-                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-[#111418]"
-                  />
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[#111418]">
+                    <input
+                      type="checkbox"
+                      checked={sqlNewAtivo}
+                      onChange={(e) => setSqlNewAtivo(e.target.checked)}
+                      className="h-4 w-4 accent-[#111418]"
+                    />
+                    <span>Serviço ativo</span>
+                  </label>
                 </div>
               </div>
               <div className="flex justify-end gap-2">
@@ -454,11 +689,13 @@ export function ServicesCatalogView({
                 <thead>
                   <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
                     <th className="px-4 py-2.5 font-medium">Serviço SQL</th>
+                    <th className="px-4 py-2.5 font-medium">Categoria / Tempo</th>
                     <th className="px-4 py-2.5 font-medium">Retorno</th>
                     <th className="px-4 py-2.5 font-medium">Receita de insumos</th>
                     {canViewFinance && (
                       <>
-                        <th className="px-4 py-2.5 text-right font-medium">Preço base</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Cartão</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Pix</th>
                         <th className="px-4 py-2.5 text-right font-medium">Custo insumos</th>
                         <th className="px-4 py-2.5 text-right font-medium">Margem est.</th>
                       </>
@@ -470,13 +707,13 @@ export function ServicesCatalogView({
                 <tbody className="divide-y divide-[#ECEFF3]">
                   {sqlLoading && sqlServices.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-10 text-center text-[#6E7785]">
+                      <td colSpan={10} className="px-4 py-10 text-center text-[#6E7785]">
                         Carregando serviços do banco SQL...
                       </td>
                     </tr>
                   ) : filteredSql.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-10 text-center text-[#6E7785]">
+                      <td colSpan={10} className="px-4 py-10 text-center text-[#6E7785]">
                         Nenhum serviço SQL encontrado.
                       </td>
                     </tr>
@@ -484,19 +721,37 @@ export function ServicesCatalogView({
                     filteredSql.map((srv) => {
                       const isEditing = editingSqlId === srv.idServicos;
                       return (
-                        <tr key={srv.idServicos} className="align-top transition-colors hover:bg-[#FAFBFD]">
+                        <tr
+                          key={srv.idServicos}
+                          className={`align-top transition-colors hover:bg-[#FAFBFD] ${
+                            srv.ativo === false ? 'opacity-55' : ''
+                          }`}
+                        >
                           <td className="px-4 py-3">
                             <p className="font-semibold text-[#111418]">
                               <span className="mr-1.5 font-mono text-[10.5px] text-[#9A5B13]">
                                 #{srv.idServicos}
                               </span>
                               {srv.nome}
+                              {srv.ativo === false && (
+                                <span className="ml-2 rounded bg-[#F0F2F5] px-1.5 py-0.5 text-[10px] font-medium text-[#6E7785]">
+                                  Inativo
+                                </span>
+                              )}
                             </p>
                             {srv.descricao && (
                               <p className="mt-0.5 max-w-[260px] truncate text-[11px] text-[#6E7785]">
                                 {srv.descricao}
                               </p>
                             )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-[11px] text-[#525B67]">
+                            <p className="font-medium text-[#111418]">
+                              {normalizeServiceCategory(srv.categoria || srv.tags)}
+                            </p>
+                            <p className="font-mono text-[10.5px] text-[#6E7785]">
+                              {formatDuration(srv.duracao_min || 60)}
+                            </p>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px]">
                             {srv.manutencao_obrigatoria && srv.intervalos_meses ? (
@@ -531,6 +786,9 @@ export function ServicesCatalogView({
                               <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-semibold text-[#111418] tabular-nums">
                                 {formatBRL(srv.preco)}
                               </td>
+                              <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-semibold text-[#0E7A46] tabular-nums">
+                                {formatBRL(srv.preco_pix)}
+                              </td>
                               <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-[#525B67] tabular-nums">
                                 {srv.custoInsumos > 0 ? formatBRL(srv.custoInsumos) : '—'}
                               </td>
@@ -552,7 +810,7 @@ export function ServicesCatalogView({
                                 className="inline-flex items-center gap-1 rounded-md border border-[#DCE0E6] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111418] hover:bg-[#F3F5F8]"
                               >
                                 <Edit3 className="h-3 w-3 text-[#9A5B13]" />
-                                <span>{isEditing ? 'Fechar' : 'Receita'}</span>
+                                <span>{isEditing ? 'Fechar' : 'Editar'}</span>
                               </button>
                             </td>
                           )}
@@ -592,8 +850,8 @@ export function ServicesCatalogView({
                 </div>
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-5">
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="sm:col-span-2">
+                  <div className="grid gap-3 sm:grid-cols-6">
+                    <div className="sm:col-span-4">
                       <label className="mb-1 block font-semibold text-[#111418]">Nome</label>
                       <input
                         type="text"
@@ -603,15 +861,52 @@ export function ServicesCatalogView({
                         className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 text-[#111418]"
                       />
                     </div>
-                    <div>
-                      <label className="mb-1 block font-semibold text-[#111418]">Preço (R$)</label>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-[#111418]">Categoria</label>
+                      <select
+                        value={editCategoria}
+                        onChange={(e) => setEditCategoria(e.target.value as ServiceCategory)}
+                        className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-2.5 text-[#111418]"
+                      >
+                        {CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                        <option value="Avulso">Avulso</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-[#111418]">Cartão (R$)</label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
                         value={editPreco}
                         onChange={(e) => setEditPreco(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418]"
+                        className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418] tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-[#111418]">Pix (R$)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={editPrecoPix}
+                        onChange={(e) => setEditPrecoPix(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#0E7A46] tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-[#111418]">Duração (min)</label>
+                      <input
+                        type="number"
+                        step="5"
+                        min="10"
+                        value={editDuracao}
+                        onChange={(e) => setEditDuracao(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] px-3 font-mono text-[#111418] tabular-nums"
                       />
                     </div>
                   </div>
@@ -626,28 +921,40 @@ export function ServicesCatalogView({
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4 rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] p-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-[#111418]">
+                        <input
+                          type="checkbox"
+                          checked={editManut}
+                          onChange={(e) => setEditManut(e.target.checked)}
+                          className="h-4 w-4 accent-[#9A5B13]"
+                        />
+                        <span>Lembrete de retorno</span>
+                      </label>
+                      {editManut && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[#525B67]">Meses:</span>
+                          <input
+                            type="text"
+                            value={editIntervalo}
+                            onChange={(e) => setEditIntervalo(e.target.value)}
+                            placeholder="6"
+                            className="h-8 w-16 rounded-md border border-[#DCE0E6] bg-white px-2 text-center font-mono text-[#111418]"
+                          />
+                        </div>
+                      )}
+                    </div>
+
                     <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-[#111418]">
                       <input
                         type="checkbox"
-                        checked={editManut}
-                        onChange={(e) => setEditManut(e.target.checked)}
-                        className="h-4 w-4 accent-[#9A5B13]"
+                        checked={editAtivo}
+                        onChange={(e) => setEditAtivo(e.target.checked)}
+                        className="h-4 w-4 accent-[#111418]"
                       />
-                      <span>Gerar lembrete automático de retorno</span>
+                      <span>Ativo no catálogo</span>
                     </label>
-                    {editManut && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[#525B67]">Intervalo (meses):</span>
-                        <input
-                          type="text"
-                          value={editIntervalo}
-                          onChange={(e) => setEditIntervalo(e.target.value)}
-                          placeholder="6"
-                          className="h-8 w-20 rounded-md border border-[#DCE0E6] bg-white px-2 text-center font-mono text-[#111418]"
-                        />
-                      </div>
-                    )}
                   </div>
 
                   <div className="space-y-2.5 rounded-lg border border-[#E3E6EC] p-3.5">
@@ -759,6 +1066,16 @@ export function ServicesCatalogView({
         <>
           {canCreateEdit && (
             <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void handlePushQuickCatalogToSql()}
+                disabled={syncingCatalog || services.length === 0}
+                className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg border border-[#D9B88C] bg-[#FBF4EB] px-3.5 py-2 text-xs font-semibold text-[#9A5B13] transition-colors hover:bg-[#F6E9D7] disabled:opacity-50"
+              >
+                <ArrowDownUp className={`h-3.5 w-3.5 ${syncingCatalog ? 'animate-spin' : ''}`} />
+                <span>{syncingCatalog ? 'Sincronizando...' : 'Gravar tabela no Banco SQL'}</span>
+              </button>
+
               {confirmRestore ? (
                 <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#E3E6EC] bg-white px-2.5 py-1.5 text-xs">
                   <span className="text-[#525B67]">Restaurar os 9 padrões?</span>
@@ -1004,13 +1321,20 @@ export function ServicesCatalogView({
                       />
                     </td>
                     <td className="px-4 py-2.5">
-                      <input
-                        type="text"
-                        disabled={!canCreateEdit}
-                        value={srv.name}
-                        onChange={(e) => onUpdate(srv.id, { name: e.target.value })}
-                        className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-[#111418] hover:border-[#D4D9E2] focus:border-[#9A5B13] focus:bg-white focus:outline-none disabled:hover:border-transparent"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        {srv.dbServiceId && (
+                          <span className="shrink-0 rounded bg-[#FBF4EB] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9A5B13]">
+                            SQL #{srv.dbServiceId}
+                          </span>
+                        )}
+                        <input
+                          type="text"
+                          disabled={!canCreateEdit}
+                          value={srv.name}
+                          onChange={(e) => onUpdate(srv.id, { name: e.target.value })}
+                          className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-[#111418] hover:border-[#D4D9E2] focus:border-[#9A5B13] focus:bg-white focus:outline-none disabled:hover:border-transparent"
+                        />
+                      </div>
                     </td>
                     <td className="px-4 py-2.5">
                       <select

@@ -10,12 +10,15 @@ import {
   updateDbUser,
   updateProfileDefaultPermissions,
 } from '../utils/usersApi';
+import { type DbAuditLogRow, fetchAuditLogs } from '../utils/starModulesApi';
 import {
   AlertCircle,
   Edit3,
+  History,
   KeyRound,
   Loader2,
   Lock,
+  RefreshCw,
   Search,
   Shield,
   ShieldCheck,
@@ -154,7 +157,44 @@ function isExpiredDate(iso: string | null): boolean {
   return trimmed < `${yyyy}-${mm}-${dd}`;
 }
 
+const AUDIT_MODULE_LABELS: Record<string, string> = {
+  os: 'Ordens de Serviço',
+  produtos: 'Produtos / Estoque',
+  lancamentos: 'Financeiro',
+  agendamentos: 'Agendamentos',
+  servicos: 'Serviços',
+  usuarios: 'Usuários',
+};
+
+const AUDIT_ACTION_LABELS: Record<string, { label: string; tone: string }> = {
+  criar: { label: 'Cadastrou', tone: 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]' },
+  editar: { label: 'Editou', tone: 'border-[#DCE0E6] bg-[#F0F2F5] text-[#111418]' },
+  editar_perfil: { label: 'Editou perfil', tone: 'border-[#DCE0E6] bg-[#F0F2F5] text-[#111418]' },
+  status: { label: 'Alterou status', tone: 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]' },
+  converter_os: { label: 'Gerou OS', tone: 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]' },
+  sincronizar: { label: 'Sincronizou', tone: 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]' },
+  baixar: { label: 'Baixou', tone: 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]' },
+  baixar_lote: { label: 'Baixa em lote', tone: 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]' },
+  reabrir: { label: 'Reabriu', tone: 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]' },
+  movimento_entrada: { label: 'Entrada estoque', tone: 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]' },
+  movimento_saida: { label: 'Saída estoque', tone: 'border-[#EBD2B0] bg-[#FBF4EB] text-[#9A5B13]' },
+  movimento_ajuste: { label: 'Ajuste estoque', tone: 'border-[#DCE0E6] bg-[#F0F2F5] text-[#111418]' },
+  excluir: { label: 'Excluiu', tone: 'border-[#F8C2C2] bg-[#FEE2E2] text-[#B42318]' },
+};
+
+function formatAuditTimestamp(raw: string): { date: string; time: string } {
+  if (!raw) return { date: '—', time: '' };
+  const datePart = raw.slice(0, 10);
+  const timePart = raw.length >= 19 ? raw.slice(11, 19) : raw.length >= 16 ? raw.slice(11, 16) : '';
+  return {
+    date: /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? formatDateBR(datePart) : datePart,
+    time: timePart,
+  };
+}
+
 export function UsersView({ currentUserId, onNotify }: UsersViewProps) {
+  const [activeTab, setActiveTab] = useState<'usuarios' | 'auditoria'>('usuarios');
+
   const [users, setUsers] = useState<DbUserRecord[]>([]);
   const [profiles, setProfiles] = useState<DbPermissionProfile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -163,6 +203,14 @@ export function UsersView({ currentUserId, onNotify }: UsersViewProps) {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'todos' | 'adm' | 'usuario'>('todos');
   const [statusFilter, setStatusFilter] = useState<'todos' | 'ativos' | 'inativos'>('todos');
+
+  // Audit log viewer state
+  const [auditLogs, setAuditLogs] = useState<DbAuditLogRow[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [auditModulo, setAuditModulo] = useState('todos');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [debouncedAuditSearch, setDebouncedAuditSearch] = useState('');
 
   // Create / Edit User modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -208,8 +256,38 @@ export function UsersView({ currentUserId, onNotify }: UsersViewProps) {
   }, []);
 
   useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedAuditSearch(auditSearch), 180);
+    return () => window.clearTimeout(t);
+  }, [auditSearch]);
+
+  const loadAudit = useCallback(async () => {
+    setAuditLoading(true);
+    setAuditError('');
+    try {
+      const res = await fetchAuditLogs({
+        modulo: auditModulo,
+        search: debouncedAuditSearch,
+        limit: 150,
+      });
+      setAuditLogs(res.logs);
+    } catch (err) {
+      setAuditError(
+        err instanceof Error ? err.message : 'Erro ao carregar registro de auditoria.'
+      );
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [auditModulo, debouncedAuditSearch]);
+
+  useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (activeTab === 'auditoria') {
+      void loadAudit();
+    }
+  }, [activeTab, loadAudit]);
 
   useEffect(() => {
     if (!modalOpen && !profileModalOpen) return;
@@ -498,35 +576,196 @@ export function UsersView({ currentUserId, onNotify }: UsersViewProps) {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#111418] sm:text-2xl">
-            Usuários e Permissões
+            Usuários, Permissões & Auditoria
           </h1>
           <p className="mt-0.5 text-xs text-[#525B67] sm:text-sm">
-            Gerencie contas <strong className="text-[#111418]">ADM</strong> (acesso irrestrito) e{' '}
-            <strong className="text-[#111418]">Usuário</strong> (com restrições por módulo e ação)
+            {activeTab === 'usuarios' ? (
+              <>
+                Gerencie contas <strong className="text-[#111418]">ADM</strong> (acesso irrestrito) e{' '}
+                <strong className="text-[#111418]">Usuário</strong> (com restrições por módulo e ação)
+              </>
+            ) : (
+              'Histórico de alterações em Ordens de Serviço, Estoque, Financeiro, Agenda, Serviços e Usuários'
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openProfileDefaults}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F5F6F8]"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#9A5B13]" />
-            <span>Padrão do perfil Usuário</span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932]"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            <span>Novo usuário</span>
-          </button>
+          <div className="inline-flex rounded-lg border border-[#DCE0E6] bg-white p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTab('usuarios')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                activeTab === 'usuarios'
+                  ? 'bg-[#111418] text-white'
+                  : 'text-[#525B67] hover:text-[#111418]'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>Usuários ({users.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('auditoria')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                activeTab === 'auditoria'
+                  ? 'bg-[#111418] text-white'
+                  : 'text-[#525B67] hover:text-[#111418]'
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Registro de Auditoria</span>
+            </button>
+          </div>
+
+          {activeTab === 'usuarios' && (
+            <>
+              <button
+                type="button"
+                onClick={openProfileDefaults}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-medium text-[#111418] transition-colors hover:bg-[#F5F6F8]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#9A5B13]" />
+                <span>Padrão do perfil Usuário</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111418] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#232932]"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Novo usuário</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {activeTab === 'auditoria' ? (
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 rounded-xl border border-[#E3E6EC] bg-white p-3.5 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6E7785]" />
+              <input
+                type="search"
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                placeholder="Buscar por usuário, ação, registro ou detalhe..."
+                className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-[#FAFBFD] pr-3 pl-9 text-xs text-[#111418] outline-none focus:border-[#9A5B13] focus:bg-white"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={auditModulo}
+                onChange={(e) => setAuditModulo(e.target.value)}
+                aria-label="Filtrar trilha por módulo"
+                className="h-9 rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs text-[#111418] outline-none focus:border-[#9A5B13]"
+              >
+                <option value="todos">Módulo: Todos</option>
+                <option value="os">Ordens de Serviço</option>
+                <option value="produtos">Produtos / Estoque</option>
+                <option value="lancamentos">Financeiro</option>
+                <option value="agendamentos">Agendamentos</option>
+                <option value="servicos">Serviços</option>
+                <option value="usuarios">Usuários</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void loadAudit()}
+                disabled={auditLoading}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE0E6] bg-white px-3 text-xs font-medium text-[#525B67] hover:bg-[#F7F8FA] hover:text-[#111418] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${auditLoading ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+              <span className="font-mono text-[11px] text-[#6E7785] tabular-nums">
+                {auditLogs.length} evento(s)
+              </span>
+            </div>
+          </div>
+
+          {auditError && (
+            <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-xs text-[#B42318]">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{auditError}</span>
+            </div>
+          )}
+
+          <div className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-xs font-medium text-[#525B67]">
+                    <th className="px-4 py-2.5 font-medium">Data / Hora</th>
+                    <th className="px-4 py-2.5 font-medium">Usuário</th>
+                    <th className="px-4 py-2.5 font-medium">Módulo</th>
+                    <th className="px-4 py-2.5 font-medium">Ação</th>
+                    <th className="px-4 py-2.5 font-medium">Registro</th>
+                    <th className="px-4 py-2.5 font-medium">Detalhes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEFF3]">
+                  {auditLoading && auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-[#6E7785]">
+                        Carregando trilha de auditoria...
+                      </td>
+                    </tr>
+                  ) : auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-[#6E7785]">
+                        Nenhum evento registrado para os filtros selecionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.map((log) => {
+                      const ts = formatAuditTimestamp(log.criado_em);
+                      const modLabel = AUDIT_MODULE_LABELS[log.modulo.toLowerCase()] ?? log.modulo;
+                      const actionMeta = AUDIT_ACTION_LABELS[log.acao.toLowerCase()] ?? {
+                        label: log.acao,
+                        tone: 'border-[#DCE0E6] bg-[#F0F2F5] text-[#525B67]',
+                      };
+                      return (
+                        <tr key={log.id} className="transition-colors hover:bg-[#FAFBFD]">
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-[#525B67] tabular-nums">
+                            <span className="font-semibold text-[#111418]">{ts.date}</span>{' '}
+                            <span>{ts.time}</span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-medium text-[#111418]">
+                            {log.usuario_nome || 'Sistema'}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-[#525B67]">
+                            {modLabel}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            <span
+                              className={`inline-block rounded-md border px-2 py-0.5 text-[10.5px] font-semibold ${actionMeta.tone}`}
+                            >
+                              {actionMeta.label}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-[#525B67] tabular-nums">
+                            {log.entidade}
+                            {log.entidade_id ? ` #${log.entidade_id}` : ''}
+                          </td>
+                          <td className="max-w-[340px] px-4 py-2.5 text-[#111418]">
+                            <p className="truncate" title={log.detalhes}>
+                              {log.detalhes || '—'}
+                            </p>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* 4-Column Flat KPI Strip */}
       <div className="grid grid-cols-2 divide-x divide-y divide-[#E3E6EC] overflow-hidden rounded-xl border border-[#E3E6EC] bg-white sm:grid-cols-4 sm:divide-y-0">
@@ -819,6 +1058,8 @@ export function UsersView({ currentUserId, onNotify }: UsersViewProps) {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Create / Edit User Modal */}
       {modalOpen && (

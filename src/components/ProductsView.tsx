@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  type DbProductMovementRow,
   type DbProductRow,
   adjustProductStock,
   createProduct,
   deleteProduct,
+  fetchProductMovements,
   fetchProducts,
+  registerProductMovement,
   updateProduct,
 } from '../utils/starModulesApi';
 import { formatBRL } from '../utils/whatsapp';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   Edit3,
+  History,
   Minus,
   Package,
   Plus,
@@ -89,6 +94,25 @@ export function ProductsView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [busyStockId, setBusyStockId] = useState<number | null>(null);
 
+  // Stock Movement Modal
+  const [movementProduct, setMovementProduct] = useState<DbProductRow | null>(null);
+  const [movTipo, setMovTipo] = useState<'entrada' | 'saida' | 'ajuste'>('entrada');
+  const [movQuantidade, setMovQuantidade] = useState('1');
+  const [movPrecoCompra, setMovPrecoCompra] = useState('0');
+  const [movFornecedor, setMovFornecedor] = useState('');
+  const [movMotivo, setMovMotivo] = useState('');
+  const [movGerarDespesa, setMovGerarDespesa] = useState(false);
+  const [movFormaPgto, setMovFormaPgto] = useState('Pix');
+  const [movBaixado, setMovBaixado] = useState(true);
+  const [movSaving, setMovSaving] = useState(false);
+  const [movError, setMovError] = useState('');
+
+  // Movement History Modal
+  const [historyProduct, setHistoryProduct] = useState<DbProductRow | null>(null);
+  const [historyRows, setHistoryRows] = useState<DbProductMovementRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(search), 180);
     return () => window.clearTimeout(t);
@@ -118,13 +142,17 @@ export function ProductsView({
   }, [load]);
 
   useEffect(() => {
-    if (!modalOpen) return;
+    if (!modalOpen && !movementProduct && !historyProduct) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setModalOpen(false);
+      if (e.key === 'Escape') {
+        if (movementProduct) setMovementProduct(null);
+        else if (historyProduct) setHistoryProduct(null);
+        else setModalOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modalOpen]);
+  }, [modalOpen, movementProduct, historyProduct]);
 
   const openCreate = () => {
     setEditing(null);
@@ -169,6 +197,77 @@ export function ProductsView({
       onNotify(err instanceof Error ? err.message : 'Erro ao ajustar estoque.', true);
     } finally {
       setBusyStockId(null);
+    }
+  };
+
+  const openMovementModal = (p: DbProductRow) => {
+    setMovementProduct(p);
+    setMovTipo('entrada');
+    setMovQuantidade('1');
+    setMovPrecoCompra(String(p.precoCompra ?? 0));
+    setMovFornecedor('');
+    setMovMotivo('');
+    setMovGerarDespesa(false);
+    setMovFormaPgto('Pix');
+    setMovBaixado(true);
+    setMovError('');
+  };
+
+  const handleSubmitMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!movementProduct || movSaving) return;
+    setMovError('');
+
+    const qty = Math.trunc(Number(movQuantidade.replace(',', '.')));
+    if (!Number.isFinite(qty) || (movTipo !== 'ajuste' && qty <= 0) || (movTipo === 'ajuste' && qty < 0)) {
+      setMovError(
+        movTipo === 'ajuste'
+          ? 'Informe um saldo válido (0 ou maior).'
+          : 'Informe uma quantidade maior que zero.'
+      );
+      return;
+    }
+
+    setMovSaving(true);
+    try {
+      const precoCompraNum = Number(movPrecoCompra.replace(',', '.')) || 0;
+      const res = await registerProductMovement(movementProduct.idProdutos, {
+        tipo: movTipo,
+        quantidade: qty,
+        precoCompra: movTipo === 'entrada' ? precoCompraNum : undefined,
+        fornecedor: movTipo === 'entrada' ? movFornecedor.trim() : '',
+        motivo: movMotivo.trim(),
+        gerarDespesa: movTipo === 'entrada' ? movGerarDespesa : false,
+        forma_pgto: movFormaPgto,
+        baixado: movBaixado,
+      });
+      onNotify(
+        res.lancamentoId
+          ? `Movimentação registrada (${movementProduct.descricao}: ${res.estoque} ${movementProduct.unidade}) · Despesa #${res.lancamentoId} lançada`
+          : `Movimentação registrada (${movementProduct.descricao}: ${res.estoque} ${movementProduct.unidade})`
+      );
+      setMovementProduct(null);
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      setMovError(err instanceof Error ? err.message : 'Erro ao registrar movimentação.');
+    } finally {
+      setMovSaving(false);
+    }
+  };
+
+  const openHistoryModal = async (p: DbProductRow) => {
+    setHistoryProduct(p);
+    setHistoryRows([]);
+    setHistoryError('');
+    setHistoryLoading(true);
+    try {
+      const res = await fetchProductMovements(p.idProdutos);
+      setHistoryRows(res.movements);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Erro ao carregar histórico.');
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -395,9 +494,7 @@ export function ProductsView({
                 <th className="hidden px-4 py-2.5 text-center font-medium lg:table-cell">
                   Movimentação
                 </th>
-                {(canCreateEdit || canDelete) && (
-                  <th className="px-4 py-2.5 text-right font-medium">Ações</th>
-                )}
+                <th className="px-4 py-2.5 text-right font-medium">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ECEFF3]">
@@ -507,56 +604,72 @@ export function ProductsView({
                           </span>
                         </div>
                       </td>
-                      {(canCreateEdit || canDelete) && (
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          {isConfirming ? (
-                            <div className="inline-flex items-center gap-1">
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        {isConfirming ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(p)}
+                              className="rounded-md bg-[#B42318] px-2 py-1 text-[10.5px] font-semibold text-white"
+                            >
+                              Excluir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-md border border-[#DCE0E6] bg-white px-2 py-1 text-[10.5px] text-[#525B67]"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            {canCreateEdit && (
                               <button
                                 type="button"
-                                onClick={() => void handleDelete(p)}
-                                className="rounded-md bg-[#B42318] px-2 py-1 text-[10.5px] font-semibold text-white"
+                                title="Movimentar estoque (Entrada / Saída / Ajuste)"
+                                onClick={() => openMovementModal(p)}
+                                className="rounded-md p-1.5 text-[#525B67] hover:bg-[#FBF4EB] hover:text-[#9A5B13]"
                               >
-                                Excluir
+                                <ArrowLeftRight className="h-3.5 w-3.5" />
                               </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Histórico de movimentações (Kardex)"
+                              onClick={() => void openHistoryModal(p)}
+                              className="rounded-md p-1.5 text-[#525B67] hover:bg-[#F0F2F5] hover:text-[#111418]"
+                            >
+                              <History className="h-3.5 w-3.5" />
+                            </button>
+                            {canCreateEdit && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="rounded-md border border-[#DCE0E6] bg-white px-2 py-1 text-[10.5px] text-[#525B67]"
+                                title="Editar produto"
+                                onClick={() => openEdit(p)}
+                                className="rounded-md p-1.5 text-[#525B67] hover:bg-[#F0F2F5] hover:text-[#111418]"
                               >
-                                Não
+                                <Edit3 className="h-3.5 w-3.5" />
                               </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1">
-                              {canCreateEdit && (
-                                <button
-                                  type="button"
-                                  title="Editar produto"
-                                  onClick={() => openEdit(p)}
-                                  className="rounded-md p-1.5 text-[#525B67] hover:bg-[#F0F2F5] hover:text-[#111418]"
-                                >
-                                  <Edit3 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              {canDelete && (
-                                <button
-                                  type="button"
-                                  title={
-                                    p.osUsoCount > 0
-                                      ? `Usado em ${p.osUsoCount} OS`
-                                      : 'Excluir produto'
-                                  }
-                                  disabled={p.osUsoCount > 0}
-                                  onClick={() => setConfirmDeleteId(p.idProdutos)}
-                                  className="rounded-md p-1.5 text-[#525B67] hover:bg-[#FEE2E2] hover:text-[#B42318] disabled:cursor-not-allowed disabled:opacity-35"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      )}
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                title={
+                                  p.osUsoCount > 0
+                                    ? `Usado em ${p.osUsoCount} OS`
+                                    : 'Excluir produto'
+                                }
+                                disabled={p.osUsoCount > 0}
+                                onClick={() => setConfirmDeleteId(p.idProdutos)}
+                                className="rounded-md p-1.5 text-[#525B67] hover:bg-[#FEE2E2] hover:text-[#B42318] disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   );
                 })
@@ -762,6 +875,359 @@ export function ProductsView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Stock Movement Modal */}
+      {movementProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111418]/60 p-3 backdrop-blur-[1px] sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Movimentar estoque de ${movementProduct.descricao}`}
+          onClick={() => setMovementProduct(null)}
+        >
+          <form
+            onSubmit={(e) => void handleSubmitMovement(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[#DCE0E6] bg-white shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#E3E6EC] bg-[#FAFBFD] px-5 py-4">
+              <div className="flex items-center gap-2 min-w-0">
+                <ArrowLeftRight className="h-4 w-4 shrink-0 text-[#9A5B13]" />
+                <div className="min-w-0">
+                  <h2 className="truncate text-sm font-bold text-[#111418]">
+                    Movimentar estoque · #{movementProduct.idProdutos}
+                  </h2>
+                  <p className="truncate text-[11px] text-[#6E7785]">{movementProduct.descricao}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMovementProduct(null)}
+                aria-label="Fechar"
+                className="rounded-md p-1 text-[#525B67] hover:bg-[#E3E6EC]/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              {movError && (
+                <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-[#B42318]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{movError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['entrada', 'Entrada / Compra', 'border-[#0E7A46] bg-[#E7F3EC] text-[#0E7A46]'],
+                    ['saida', 'Saída / Perda', 'border-[#B42318] bg-[#FEE2E2] text-[#B42318]'],
+                    ['ajuste', 'Ajuste Direto', 'border-[#9A5B13] bg-[#FBF4EB] text-[#9A5B13]'],
+                  ] as const
+                ).map(([key, label, activeClass]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setMovTipo(key);
+                      setMovQuantidade(key === 'ajuste' ? String(movementProduct.estoque) : '1');
+                    }}
+                    className={`h-9 rounded-lg border px-2 font-semibold transition-colors ${
+                      movTipo === key
+                        ? activeClass
+                        : 'border-[#DCE0E6] bg-white text-[#525B67] hover:bg-[#FAFBFD]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] px-3.5 py-2.5">
+                <span className="text-[#525B67]">Saldo atual / previsto</span>
+                <span className="font-mono font-bold text-[#111418] tabular-nums">
+                  {movementProduct.estoque} {movementProduct.unidade} →{' '}
+                  {(() => {
+                    const q = Math.trunc(Number(movQuantidade.replace(',', '.')) || 0);
+                    const next =
+                      movTipo === 'entrada'
+                        ? movementProduct.estoque + Math.max(0, q)
+                        : movTipo === 'saida'
+                          ? Math.max(0, movementProduct.estoque - Math.max(0, q))
+                          : Math.max(0, q);
+                    return `${next} ${movementProduct.unidade}`;
+                  })()}
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-semibold text-[#111418]">
+                    {movTipo === 'ajuste'
+                      ? `Novo saldo exato (${movementProduct.unidade}) *`
+                      : `Quantidade (${movementProduct.unidade}) *`}
+                  </label>
+                  <input
+                    type="number"
+                    min={movTipo === 'ajuste' ? 0 : 1}
+                    step="1"
+                    required
+                    value={movQuantidade}
+                    onChange={(e) => setMovQuantidade(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
+                  />
+                </div>
+                {movTipo === 'entrada' && (
+                  <div>
+                    <label className="mb-1 block font-semibold text-[#111418]">
+                      Custo unitário (R$)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={movPrecoCompra}
+                      onChange={(e) => setMovPrecoCompra(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 font-mono text-[#111418] outline-none focus:border-[#9A5B13]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {movTipo === 'entrada' && (
+                <div>
+                  <label className="mb-1 block font-semibold text-[#111418]">Fornecedor</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={movFornecedor}
+                    onChange={(e) => setMovFornecedor(e.target.value)}
+                    placeholder="Ex.: Vonixx / Distribuidora Auto"
+                    className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-semibold text-[#111418]">Motivo / Observação</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={movMotivo}
+                  onChange={(e) => setMovMotivo(e.target.value)}
+                  placeholder={
+                    movTipo === 'entrada'
+                      ? 'Ex.: Reposição semanal NF 1234'
+                      : movTipo === 'saida'
+                        ? 'Ex.: Uso avulso / frasco avariado'
+                        : 'Ex.: Conferência de inventário mensal'
+                  }
+                  className="h-9 w-full rounded-lg border border-[#DCE0E6] bg-white px-3 text-[#111418] outline-none focus:border-[#9A5B13]"
+                />
+              </div>
+
+              {movTipo === 'entrada' && canViewFinance && (
+                <div className="space-y-2.5 rounded-lg border border-[#ECEFF3] bg-[#FAFBFD] p-3">
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-[#111418]">
+                    <input
+                      type="checkbox"
+                      checked={movGerarDespesa}
+                      onChange={(e) => setMovGerarDespesa(e.target.checked)}
+                      className="h-4 w-4 accent-[#9A5B13]"
+                    />
+                    <span>
+                      Gerar despesa no Financeiro (
+                      <strong className="font-mono text-[#B42318] tabular-nums">
+                        {formatBRL(
+                          Math.max(0, Number(movQuantidade.replace(',', '.')) || 0) *
+                            Math.max(0, Number(movPrecoCompra.replace(',', '.')) || 0)
+                        )}
+                      </strong>
+                      )
+                    </span>
+                  </label>
+                  {movGerarDespesa && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <select
+                        value={movFormaPgto}
+                        onChange={(e) => setMovFormaPgto(e.target.value)}
+                        aria-label="Forma de pagamento da compra"
+                        className="h-8 rounded-lg border border-[#DCE0E6] bg-white px-2.5 text-xs text-[#111418]"
+                      >
+                        {['Pix', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro', 'Boleto', 'Transferência'].map(
+                          (pm) => (
+                            <option key={pm} value={pm}>
+                              {pm}
+                            </option>
+                          )
+                        )}
+                      </select>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#111418]">
+                        <input
+                          type="checkbox"
+                          checked={movBaixado}
+                          onChange={(e) => setMovBaixado(e.target.checked)}
+                          className="h-4 w-4 accent-[#0E7A46]"
+                        />
+                        <span>Despesa já paga</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[#E3E6EC] bg-[#FAFBFD] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setMovementProduct(null)}
+                className="h-9 rounded-lg border border-[#DCE0E6] bg-white px-3.5 text-xs font-medium text-[#525B67] hover:bg-[#F0F2F5]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={movSaving}
+                className="h-9 rounded-lg bg-[#111418] px-4 text-xs font-semibold text-white hover:bg-[#232932] disabled:opacity-60"
+              >
+                {movSaving ? 'Registrando...' : 'Confirmar movimentação'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Stock Movement History Modal */}
+      {historyProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111418]/60 p-3 backdrop-blur-[1px] sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Histórico de ${historyProduct.descricao}`}
+          onClick={() => setHistoryProduct(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#DCE0E6] bg-white shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#E3E6EC] bg-[#FAFBFD] px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-[#9A5B13]" />
+                  <h2 className="truncate text-sm font-bold text-[#111418]">
+                    Histórico de Movimentações · #{historyProduct.idProdutos}
+                  </h2>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-[#525B67]">
+                  {historyProduct.descricao} · Saldo atual:{' '}
+                  <strong className="font-mono text-[#111418] tabular-nums">
+                    {historyProduct.estoque} {historyProduct.unidade}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryProduct(null)}
+                aria-label="Fechar"
+                className="rounded-md p-1 text-[#525B67] hover:bg-[#E3E6EC]/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 text-xs">
+              {historyLoading ? (
+                <p className="py-10 text-center text-[#6E7785]">Carregando movimentações...</p>
+              ) : historyError ? (
+                <div className="flex items-center gap-2 rounded-lg border border-[#F8C2C2] bg-[#FEE2E2] p-3 text-[#B42318]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{historyError}</span>
+                </div>
+              ) : historyRows.length === 0 ? (
+                <p className="py-10 text-center text-[#6E7785]">
+                  Nenhuma movimentação registrada ainda para este item.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[#E3E6EC]">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E3E6EC] bg-[#FAFBFD] text-[11px] font-medium text-[#525B67]">
+                        <th className="px-3 py-2">Data / Hora</th>
+                        <th className="px-3 py-2">Tipo</th>
+                        <th className="px-3 py-2 text-right">Qtd</th>
+                        <th className="px-3 py-2 text-center">Saldo</th>
+                        <th className="px-3 py-2">Motivo / OS / Fornecedor</th>
+                        <th className="px-3 py-2">Usuário</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#ECEFF3]">
+                      {historyRows.map((m) => {
+                        const isPositive =
+                          m.tipo === 'entrada' ||
+                          m.tipo === 'estorno_os' ||
+                          (m.tipo === 'ajuste' && m.saldo_posterior >= m.saldo_anterior);
+                        const typeLabel =
+                          m.tipo === 'entrada'
+                            ? 'Entrada'
+                            : m.tipo === 'saida'
+                              ? 'Saída'
+                              : m.tipo === 'baixa_os'
+                                ? 'Baixa OS'
+                                : m.tipo === 'estorno_os'
+                                  ? 'Estorno OS'
+                                  : 'Ajuste';
+                        return (
+                          <tr key={m.id} className="hover:bg-[#FAFBFD]">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#525B67] tabular-nums">
+                              {m.data_hora}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  isPositive
+                                    ? 'border-[#B7DFC9] bg-[#E7F3EC] text-[#0E7A46]'
+                                    : 'border-[#F8C2C2] bg-[#FEE2E2] text-[#B42318]'
+                                }`}
+                              >
+                                {typeLabel}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-semibold tabular-nums">
+                              {m.tipo === 'ajuste'
+                                ? `→ ${m.saldo_posterior}`
+                                : `${isPositive ? '+' : '-'}${m.quantidade}`}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-center font-mono text-[11px] text-[#525B67] tabular-nums">
+                              {m.saldo_anterior} → <strong className="text-[#111418]">{m.saldo_posterior}</strong>
+                            </td>
+                            <td className="max-w-[220px] px-3 py-2 text-[11px] text-[#111418]">
+                              <p className="truncate">{m.motivo || '—'}</p>
+                              {(m.numero_os || m.fornecedor) && (
+                                <p className="truncate text-[10px] text-[#6E7785]">
+                                  {[
+                                    m.numero_os ? `OS ${String(m.numero_os).padStart(2, '0')}` : '',
+                                    m.fornecedor ? `Forn.: ${m.fornecedor}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[11px] text-[#6E7785]">
+                              {m.usuario || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

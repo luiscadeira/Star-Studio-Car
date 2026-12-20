@@ -1,6 +1,6 @@
 import { getAuthHeaders, notifyIfUnauthorized } from './authApi';
 
-export type BackupKind = 'manual' | 'auto' | 'pre_restore' | 'original_sql';
+export type BackupKind = 'manual' | 'auto' | 'pre_restore' | 'original_sql' | 'imported';
 
 export interface BackupRowsSummary {
   clientes: number;
@@ -142,6 +142,7 @@ export async function restoreBackupFile(filename: string): Promise<{
   restoredFile: string;
   safetyBackup: BackupFileItem;
   stats: BackupRowsSummary;
+  sessionPreserved?: boolean;
 }> {
   const res = await fetch('/api/db/backups/restore', {
     method: 'POST',
@@ -157,6 +158,7 @@ export async function restoreBackupFile(filename: string): Promise<{
     restoredFile?: string;
     safetyBackup?: BackupFileItem;
     stats?: BackupRowsSummary;
+    sessionPreserved?: boolean;
     error?: string;
   };
   if (!res.ok || !data.ok || !data.restoredFile || !data.safetyBackup || !data.stats) {
@@ -166,6 +168,52 @@ export async function restoreBackupFile(filename: string): Promise<{
     restoredFile: data.restoredFile,
     safetyBackup: data.safetyBackup,
     stats: data.stats,
+    sessionPreserved: data.sessionPreserved,
+  };
+}
+
+export async function importExternalBackupFile(params: {
+  file: File;
+  note?: string;
+  restoreNow: boolean;
+}): Promise<{
+  importedBackup: BackupFileItem;
+  restored: boolean;
+  safetyBackup?: BackupFileItem;
+  stats?: BackupRowsSummary;
+  sessionPreserved?: boolean;
+}> {
+  const buffer = await params.file.arrayBuffer();
+  const res = await fetch('/api/db/backups/import', {
+    method: 'POST',
+    headers: {
+      ...getAuthHeaders(),
+      'Content-Type': 'application/octet-stream',
+      'X-Backup-Filename': encodeURIComponent(params.file.name),
+      'X-Backup-Note': encodeURIComponent((params.note ?? '').trim()),
+      'X-Restore-Now': params.restoreNow ? 'true' : 'false',
+    },
+    body: buffer,
+  });
+  notifyIfUnauthorized(res.status);
+  const data = (await res.json()) as {
+    ok?: boolean;
+    importedBackup?: BackupFileItem;
+    restored?: boolean;
+    safetyBackup?: BackupFileItem;
+    stats?: BackupRowsSummary;
+    sessionPreserved?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.importedBackup) {
+    throw new Error(data.error || 'Não foi possível importar o arquivo de backup.');
+  }
+  return {
+    importedBackup: data.importedBackup,
+    restored: Boolean(data.restored),
+    safetyBackup: data.safetyBackup,
+    stats: data.stats,
+    sessionPreserved: data.sessionPreserved,
   };
 }
 
